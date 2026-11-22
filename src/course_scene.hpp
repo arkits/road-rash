@@ -93,6 +93,7 @@ class CourseScene {
     std::vector<std::vector<uint8_t>> event_selectors_; // CESR parameter 0 per sample
     uint8_t side_street_run_ = 2;                       // 0x00465a40[0]
     std::array<int32_t, 8> arch_{};                     // 0x00465a54 tunnel heights / fractions
+    std::array<int32_t, 32> other_road_limit_{};        // 0x004734a0 per-slice second-road reach
     std::array<int32_t, 257> sine_words_{};             // 0x004766f0
     std::array<uint8_t, 128> sine_bytes_{};             // 0x00476870
     std::vector<std::vector<TerrainSlice>> terrain_;

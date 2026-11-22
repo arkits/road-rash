@@ -4235,3 +4235,26 @@ Owned build `build-agent-traffic-ring-20261103`, Debug, exported compile DB.
   clangd fallback attempted with the owned426-entry CDB, Apple refactor-tweak
   check failures/time bound recorded locally; no claim of green client LSP.
 - Remaining acceptance is explicit in the [handoff](agent-handoffs/split-ring-latest-20261104.md).
+
+## Peninsula split rendering (November 22, 2026)
+
+- Reproduced: `rr-game --course 4 --level 1 --bike 0 --autopilot --ticks
+  8600..9150 --screenshot` at baseline `20fb4c0` shows green curtains over
+  the road at MEDLY samples 1108–1125; a scene probe over
+  `make_route(MEDLY, 0/1)` samples 1040–1139 shows them on both branches.
+- Fixed build: the same live run (8600–9150, step 50) and 9400–14200 (step
+  400) are clean; probe frames clean on both branches.
+- New `course_scene_test` checks (MEDLY samples 1040–1135, both branches,
+  camera inside the followed half; ring threshold equality on all five
+  courses). The same render checks against the baseline library: 20 sky and
+  41 road failures; fixed: 0 and 0.
+- Dual-stretch heuristic sweep, all courses and branches: 725 flags at
+  baseline, 357 after; the remainder are building/tunnel views also flagged
+  at baseline, the gap under a probe camera on a half's edge, and City
+  building splits (`0x0040c150`, unported).
+- Full Debug gate `build-agent-peninsula-debug`: 135/135 passed, 0 skipped,
+  488 s, with the disc (`../cdrom/ROADRASH` temporarily symlinked to the
+  importer-verified copy, EXE SHA-256 matching `analysis/inventory.json`).
+- Not covered: no Wine capture of MEDLY's split, so the gap/cull rendering is
+  traced from the decompiled code rather than compared pixel by pixel; web
+  build not checked in a browser before push (deploys from `main`).

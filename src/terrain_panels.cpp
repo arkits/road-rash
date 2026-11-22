@@ -55,7 +55,8 @@ DrawNode node(const std::array<RasterPoint, 4>& p, const CelTexture* texture,
 }
 } // namespace
 MergeHillProfiles merge_hill_profiles(const TerrainSlice& first, const TerrainSlice& second,
-                                      int32_t right_shoulder, int32_t left_shoulder, int32_t separation) {
+                                      int32_t right_shoulder, int32_t left_shoulder, int32_t separation,
+                                      bool ground) {
     MergeHillProfiles out{{first, second}, {1, 1}};
     std::array<RasterPoint, 4> a{}, b{};
     a[0] = {right_shoulder, 0};
@@ -82,7 +83,7 @@ MergeHillProfiles merge_hill_profiles(const TerrainSlice& first, const TerrainSl
     const int32_t span = sub(a[ca].x, a[ca - 1].x);
     if (!span) throw std::runtime_error("Degenerate merge hill profile");
     const int32_t slope = mul(sub(a[ca].y, a[ca - 1].y), 65536) / span;
-    const int32_t y = add(a[ca - 1].y, mul(sub(x, a[ca - 1].x), slope) >> 16);
+    const int32_t y = ground ? 0 : add(a[ca - 1].y, mul(sub(x, a[ca - 1].x), slope) >> 16);
     for (int i = ca; i < 4; ++i) out.terrain[0].points[i * 2 - 1] = {x, y};
     for (int i = cb; i < 4; ++i) out.terrain[1].points[i * 2 - 2] = {sub(x, separation), y};
     return out;

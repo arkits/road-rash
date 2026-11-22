@@ -92,6 +92,12 @@ class TrackRing {
     bool unsupported() const { return unsupported_; }
     void commit_branch(uint8_t half); // 0x004540e0, shared front/back choice
     TrackRingState diagnostic_state() const;
+    // 0x00453b60 separation threshold of a split/merge node (snapshot
+    // +0x410), measured by setup; -1 before setup or for other nodes.
+    int32_t window_threshold(uint32_t node) const {
+        const auto it = windows_.find(node);
+        return it == windows_.end() ? -1 : it->second.threshold;
+    }
     // Terrain slice exported by a walker at its current sample.
     TerrainSlice front_terrain(int32_t left_edge, int32_t right_edge) const;
 

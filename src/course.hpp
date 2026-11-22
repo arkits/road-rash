@@ -82,6 +82,12 @@ struct RouteSample {
     uint32_t other_node = 0, other_section = 0, other_local = 0;
     int32_t other_offset = 0;
     int32_t dx_sep = 0, x_sep = 0; // half 1 minus half 0: traversal [5], [6]
+    // Ring slice +0x1e (traversal countdown) and the window's separation
+    // threshold (snapshot +0x410, 0x00453b60): positive while the halves
+    // still overlap, counting down after a split and up towards a merge.
+    // 0x00454890 flattens/scales the inner hills and shoulders while it
+    // is positive and joins the inner hill profiles otherwise.
+    int32_t window_countdown = 0, window_threshold = 0;
 };
 // Select one physical sub-slice while preserving the opposite half's metadata.
 RouteSample route_half(const RouteSample& sample, uint8_t half);

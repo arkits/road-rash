@@ -74,6 +74,8 @@ CourseScene::CourseScene(const Assets& assets, const std::vector<uint8_t>& exe, 
         side_street_run_ = read_exe_data(exe, 0x00465a40, 1).at(0);
         const auto table = read_exe_data(exe, 0x00465a54, 32);
         for (size_t i = 0; i < 8; ++i) arch_[i] = word(table, i * 4);
+        const auto limits = read_exe_data(exe, 0x004734a0, 32 * 4);
+        for (size_t i = 0; i < 32; ++i) other_road_limit_[i] = word(limits, i * 4);
         const auto words = read_exe_data(exe, 0x004766f0, 257 * 4);
         for (size_t i = 0; i < 257; ++i) sine_words_[i] = word(words, i * 4);
         const auto bytes = read_exe_data(exe, 0x00476870, 128);
@@ -422,14 +424,16 @@ void CourseScene::draw_horizon(Framebuffer& fb, int32_t scroll, int32_t logical_
             fb.row(y)[x] = horizon_[size_t(y / s) * 720 + ((x / s + xoff + start) % 720 + 720) % 720];
 }
 std::vector<DrawNode> CourseScene::draw_nodes(const std::vector<RouteSample>& route,
-                                              const std::vector<RoadSlice>& slices, const Camera& camera,
+                                              const std::vector<RoadSlice>& projected, const Camera& camera,
                                               const DepthTable& depths, ActorEmitter actors,
                                               int32_t logical_width) const {
     struct Road {
         const PathSample* path;
+        PathSample path_image;
         const TerrainSlice* terrain;
         TerrainSlice terrain_image;
         bool merge_hills = false;
+        bool hidden = false; // 0x00443d70 cleared this half's draw flag (+0x100)
         int inner_bands = 3;
         uint32_t section, local;
         HillRoad hill[2];
@@ -448,7 +452,16 @@ std::vector<DrawNode> CourseScene::draw_nodes(const std::vector<RouteSample>& ro
         RasterPoint tunnel_point;
         int32_t sine, cosine;
     };
+    // A single-road slice mirrors its road into index 1 so a two-half strip
+    // can pair either half with it (see the collapse below).
+    std::vector<RoadSlice> slices = projected;
+    for (auto& slice : slices)
+        if (slice.count == 1) slice.road[1] = slice.road[0];
     std::vector<std::array<Road, 2>> roads(slices.size());
+    // 0x0043be80 inner-gap mode per two-half slice: 0 while the ring
+    // countdown (+1 on a merge-window entry, event 6) is positive, 1 at
+    // zero, 2 below; -1 for single-road slices.
+    std::vector<int8_t> gap_mode(slices.size(), -1);
     // Plan 19 Task 4: the ceiling stays logical (240 Q16 view rows); only
     // ViewMode::map converts it to surface rows at render time.
     int32_t ceiling = 240 * 65536;
@@ -460,22 +473,50 @@ std::vector<DrawNode> CourseScene::draw_nodes(const std::vector<RouteSample>& ro
     for (size_t n = 0; n < slices.size(); ++n) {
         const auto& slice = slices[n];
         const auto& sample = route.at(slice.sample);
+        // 0x00454c80 -> 0x00454890 on every two-half ring slice (split
+        // or merge window), keyed on the ring countdown +0x1e. Half 0's
+        // right side and half 1's left side face each other.
         std::optional<MergeHillProfiles> joined;
+        std::array<PathSample, 2> inner_path{};
+        std::array<TerrainSlice, 2> inner_terrain{};
+        bool overlapping = false;
         if (slice.count == 2) {
-            size_t start = slice.sample;
-            while (start > 0 && route[start - 1].dual) --start;
-            if (route[start].event == RoadEvent::merge_window) {
-                const bool first = sample.half == 0;
-                const auto& p0 = first ? sample.path : sample.other;
-                const auto& p1 = first ? sample.other : sample.path;
-                const auto& t0 = terrain(first ? sample.section : sample.other_section,
-                                         first ? sample.local : sample.other_local);
-                const auto& t1 = terrain(first ? sample.other_section : sample.section,
-                                         first ? sample.other_local : sample.local);
-                if (t0.type == 4 && t1.type == 4)
-                    joined =
-                        merge_hill_profiles(t0, t1, p0.right + p0.shoulder_right, -p1.left - p1.shoulder_left,
-                                            slice.road[1].road_x - slice.road[0].road_x);
+            const bool first = sample.half == 0;
+            inner_path = {first ? sample.path : sample.other, first ? sample.other : sample.path};
+            inner_terrain = {terrain(first ? sample.section : sample.other_section,
+                                     first ? sample.local : sample.other_local),
+                             terrain(first ? sample.other_section : sample.section,
+                                     first ? sample.other_local : sample.local)};
+            auto& [p0, p1] = inner_path;
+            auto& [t0, t1] = inner_terrain;
+            const int32_t countdown = sample.window_countdown;
+            const int32_t separation = slice.road[1].road_x - slice.road[0].road_x;
+            const int32_t gap = countdown + (sample.event == RoadEvent::merge_window ? 1 : 0);
+            gap_mode[n] = int8_t(gap > 0 ? 0 : gap == 0 ? 1 : 2);
+            if (countdown > 0) {
+                // The halves still overlap: flatten the facing hill
+                // profiles and pair-B heights, and grow the facing
+                // shoulders with (threshold - countdown) / threshold.
+                overlapping = true;
+                if (t0.type == 4 || countdown > 2) p0.height_right = p1.height_left = 0;
+                if (t0.type == 4)
+                    for (int band = 0; band < 3; ++band) {
+                        t0.points[band * 2 + 1][1] = 0;
+                        t1.points[band * 2][1] = 0;
+                    }
+                const int32_t threshold = std::max(sample.window_threshold, 1);
+                int32_t grow = std::max(0, int32_t(int64_t(threshold - countdown) * 65536 / threshold));
+                // Ring +0x24 is the traversal separation [6] (x_sep), not
+                // the centre distance used for the centre-relative join.
+                if (sample.x_sep < p0.shoulder_right + p1.shoulder_left) {
+                    p0.shoulder_right = p1.shoulder_left = sample.x_sep / 2;
+                    grow = std::max(grow, 0x8000);
+                }
+                p0.shoulder_right = int32_t((int64_t(p0.shoulder_right) * grow) >> 16);
+                p1.shoulder_left = int32_t((int64_t(p1.shoulder_left) * grow) >> 16);
+            } else if (t0.type == 4 && t1.type == 4) {
+                joined = merge_hill_profiles(t0, t1, p0.right + p0.shoulder_right,
+                                             -p1.left - p1.shoulder_left, separation, countdown == 0);
             }
         }
         for (int r = 0; r < slice.count; ++r) {
@@ -483,8 +524,11 @@ std::vector<DrawNode> CourseScene::draw_nodes(const std::vector<RouteSample>& ro
             const bool own = slice.count == 1 || r == slice.own;
             road.section = own ? sample.section : sample.other_section;
             road.local = own ? sample.local : sample.other_local;
-            road.path = own ? &sample.path : &sample.other;
-            road.terrain_image = joined ? joined->terrain[r] : terrain(road.section, road.local);
+            road.path_image = slice.count == 2 ? inner_path[size_t(r)] : sample.path;
+            road.path = &road.path_image;
+            road.terrain_image = joined        ? joined->terrain[r]
+                                 : overlapping ? inner_terrain[size_t(r)]
+                                               : terrain(road.section, road.local);
             road.terrain = &road.terrain_image;
             road.merge_hills = joined.has_value();
             road.inner_bands = joined ? joined->bands[r] : 3;
@@ -503,7 +547,8 @@ std::vector<DrawNode> CourseScene::draw_nodes(const std::vector<RouteSample>& ro
             // 0x00454240 wall values (wall_profile): a tunnel halves the
             // shoulders and its empty pair-B heights become 16 (a sidewalk).
             WallProfile profile;
-            std::array<int32_t, 2> outer_edge = {s.shoulder_left, s.shoulder_right};
+            std::array<int32_t, 2> outer_edge = {s.left - road.path->shoulder_left,
+                                                 s.right + road.path->shoulder_right};
             road.mountain = 0;
             road.curb_height = {0, 0};
             if (road.kind == 1 || road.kind == 3) {
@@ -625,6 +670,7 @@ std::vector<DrawNode> CourseScene::draw_nodes(const std::vector<RouteSample>& ro
             road.ceiling = ceiling;
             ceiling = std::min(ceiling, max_row);
         }
+        if (slice.count == 1) roads[n][1] = roads[n][0];
     }
     for (size_t n = 0; n + 1 < slices.size(); ++n)
         for (int r = 0; r < std::min(slices[n].count, slices[n + 1].count); ++r) {
@@ -648,6 +694,36 @@ std::vector<DrawNode> CourseScene::draw_nodes(const std::vector<RouteSample>& ro
                     wrap(int64_t(camera.height - y) * scale + 90 * 65536)};
             }
         }
+    // 0x00443d70 (after projection): on a two-half slice the half the
+    // camera does not follow is not drawn once the halves' separation
+    // exceeds the slice's reach, 0x004c1160[n] = (0x004734a0[n] << 16) /
+    // depth scale[(n + 2) * 128] (0x00444e30; slices past 31 reuse entry
+    // 31, which 0x004c11e0/e4 copy), or on building terrain once the
+    // countdown ends. Ring events 4 (last sample before a merge) and 6
+    // (merge window entry) test their own countdown; other slices only
+    // hide while the camera slice itself is two-half.
+    if (!slices.empty()) {
+        const auto& camera_sample = route.at(slices[0].sample);
+        const bool camera_dual = slices[0].count == 2;
+        const bool camera_building = roads[0][0].terrain->type == 0;
+        for (size_t n = 0; n < slices.size(); ++n) {
+            const auto& slice = slices[n];
+            if (slice.count != 2) continue;
+            const size_t k = std::min<size_t>(n, 31);
+            const int32_t reach =
+                int32_t((int64_t(other_road_limit_[k]) << 16) / depths.scale.at((k + 2) * 128));
+            const auto& sample = route.at(slice.sample);
+            const bool apart = reach < sample.x_sep; // ring +0x24
+            const bool merge_event =
+                sample.event == RoadEvent::merge_window ||
+                (slice.sample + 1 < route.size() && route[slice.sample + 1].event == RoadEvent::merged);
+            const bool hide =
+                merge_event
+                    ? apart || (camera_building && sample.window_countdown < 0)
+                    : camera_dual && (apart || (camera_building && camera_sample.window_countdown < 1));
+            roads[n][size_t(1 - slice.own)].hidden = hide;
+        }
+    }
     std::vector<DrawNode> result;
     auto append = [&](const std::vector<DrawNode>& nodes) {
         result.insert(result.end(), nodes.begin(), nodes.end());
@@ -663,19 +739,101 @@ std::vector<DrawNode> CourseScene::draw_nodes(const std::vector<RouteSample>& ro
     auto outer = [](const Road& road) { return road.kind == 0 || road.kind == 4 ? 0 : 1; };
     // 0x00443d70: the camera sample's sub-slice is a tunnel.
     const bool camera_in_tunnel = !slices.empty() && roads[0][0].kind == 3;
+    // 0x0043bb30: the gap between two overlapping halves (half 0's right
+    // edge, half 1's left edge) as 0x0044fd00 flat quads. Once the far
+    // slice's halves are more than 24 apart: a 0xf7 gap, then a 12-unit
+    // 0xe5 edge strip along each road; otherwise one 0xe5 quad across the
+    // seam. 0x0043bdf0 clips a near end closer than depth 211 to depth 210.
+    auto overlap_gap_nodes = [&](const RoadSlice& near, const RoadSlice& far, size_t index, const Camera& cam,
+                                 const DepthTable& table) {
+        std::vector<DrawNode> out;
+        const auto& n0 = near.road[0];
+        const auto& n1 = near.road[1];
+        const int32_t far_y = far.road[0].screen_y;
+        if (far_y >= 240 * 65536 || n0.screen_y == far_y) return out;
+        const int32_t wn = wrap(int64_t(near.scale) * 12), wf = wrap(int64_t(far.scale) * 12);
+        // Far ends of half h's edge: the far slice's own sub-slice, or at
+        // the merge (event 4) this strip's edge projected at the far scale.
+        auto far_edge = [&](int h, int32_t edge) {
+            if (far.count == 2) return wrap(far.screen_x(h, edge));
+            const auto& road = roads[index][size_t(h)];
+            return wrap(far.screen_x(0, edge + road.offset - roads[index + 1][0].offset));
+        };
+        const int32_t far0 = far_edge(0, far.count == 2 ? far.road[0].right : n0.right);
+        const int32_t far1 = far_edge(1, far.count == 2 ? far.road[1].left : n1.left);
+        const int32_t near0 = wrap(near.screen_x(0, n0.right)), near1 = wrap(near.screen_x(1, n1.left));
+        const int32_t s210 = table.scale.at(105);
+        // 0x0043bdf0 -> 0x00443940: world point at depth 210 between the
+        // near and far ends of edge (offset from each half's centre).
+        auto clip = [&](int h, int32_t near_edge, int32_t far_edge_offset, int32_t width,
+                        std::array<RasterPoint, 4>& q) {
+            if (near.depth >= 211) return;
+            const int32_t t = 256 - (near.depth + 0x2e);
+            const int hf = far.count == 2 ? h : 0;
+            const auto& nr = near.road[h];
+            const auto& fr = far.road[hf];
+            const int32_t x0 = nr.road_x + near_edge;
+            const int32_t x1 =
+                fr.road_x + far_edge_offset +
+                (far.count == 2 ? 0 : roads[index][size_t(h)].offset - roads[index + 1][0].offset);
+            const int32_t x = x0 + int32_t((int64_t(x1 - x0) * t) >> 8);
+            const int32_t y = nr.world_y + int32_t((int64_t(fr.world_y - nr.world_y) * t) >> 8);
+            q[3] = {wrap(int64_t(x) * s210 + near.centre_q16),
+                    wrap(int64_t(cam.height - y) * s210 + 90 * 65536)};
+            q[2] = {wrap(int64_t(q[3].x) + int64_t(width) * s210), q[3].y};
+        };
+        auto flat = [&](const std::array<RasterPoint, 4>& q, uint8_t colour) {
+            DrawNode node{q, nullptr, colour};
+            node.view_depth = {far.depth, far.depth, near.depth, near.depth};
+            out.push_back(node);
+        };
+        auto at = [](int64_t v) { return wrap(v); };
+        const int32_t far_sep = far.count == 2 ? route.at(far.sample).x_sep : 0; // ring +0x24
+        if (far.count == 2 && far_sep > 0x18) {
+            std::array<RasterPoint, 4> edge0{{{at(int64_t(far0) - wf / 2), far_y},
+                                              {at(int64_t(far0) - wf / 2 + wf), far_y},
+                                              {at(int64_t(near0) - wn / 2 + wn), n0.screen_y},
+                                              {at(int64_t(near0) - wn / 2), n0.screen_y}}};
+            clip(0, n0.right, far.road[0].right, 12, edge0);
+            const int32_t far1_y = far.road[1].screen_y;
+            std::array<RasterPoint, 4> edge1{{{at(int64_t(far1) + wf / 2 - wf), far1_y},
+                                              {at(int64_t(far1) + wf / 2), far1_y},
+                                              {at(int64_t(near1) + wn / 2), n1.screen_y},
+                                              {at(int64_t(near1) + wn / 2 - wn), n1.screen_y}}};
+            clip(1, n1.left - 12, far.road[1].left - 12, 12, edge1);
+            flat({edge0[1], edge1[0], edge1[3], edge0[2]}, 0xf7);
+            flat(edge0, 0xe5);
+            flat(edge1, 0xe5);
+            return out;
+        }
+        std::array<RasterPoint, 4> seam{
+            {{at(int64_t(far0) - wf / 2), far_y},
+             {at(int64_t(far1) + wf / 2), far.count == 2 ? far.road[1].screen_y : far_y},
+             {at(int64_t(near1) + wn / 2), n1.screen_y},
+             {at(int64_t(near0) - wn / 2), n0.screen_y}}};
+        clip(0, n0.right, far.count == 2 ? far.road[0].right : n0.right, route.at(near.sample).x_sep, seam);
+        flat(seam, 0xe5);
+        return out;
+    };
     std::vector<DrawNode> rails;
     for (size_t n = slices.size(); n-- > 1;) {
         const auto& near = slices[n - 1];
         const auto& far = slices[n];
         const int count = std::min(near.count, far.count);
+        // 0x00443d70: where the second road is dropped (not a merge) the
+        // camera half's last record links into the single road and the
+        // other half's record is terminated, drawing nothing.
+        const bool collapse =
+            near.count == 2 && far.count == 1 && route.at(far.sample).event != RoadEvent::merged;
         std::vector<DrawNode> pending;
         pending.swap(front);
         for (int i = 0; i < count; ++i) {
-            const int r = count == 2 ? (i == 0 ? 1 - near.own : near.own) : 0;
+            const int r = count == 2 ? (i == 0 ? 1 - near.own : near.own) : collapse ? near.own : 0;
             const auto& a = far.road[r];
             const auto& b = near.road[r];
             const auto& road = roads[n - 1][r];
             const auto& old = roads[n][r];
+            if (road.hidden) continue; // never the camera's half: i < count - 1
             const bool visible = b.screen_y >= a.screen_y && road.ceiling >= a.screen_y;
             const auto& path = *road.path;
             const int32_t whole_left = -((path.left_q8 + 255) / 256) * 250;
@@ -724,8 +882,14 @@ std::vector<DrawNode> CourseScene::draw_nodes(const std::vector<RouteSample>& ro
                 append(pending);
                 pending.clear();
             }
+            // 0x00443cd0 draws only the outer side of each half; 0x0043be80
+            // owns the facing sides. In mode 0 (still overlapping) hills
+            // get 0x0043bb30's flat gap instead of inner hills/shoulders.
+            const bool overlap_gap =
+                near.count == 2 && gap_mode[n - 1] == 0 && roads[n - 1][0].terrain->type == 4;
             if (!(path.marking_flags & 32) && road.terrain->type == 4)
                 for (int side = 0; side < 2; ++side) {
+                    if (overlap_gap && count == 2 && side == 1 - r) continue;
                     if (visible) {
                         ShoulderPanelInput shoulder;
                         shoulder.near_depth = near.depth;
@@ -781,7 +945,8 @@ std::vector<DrawNode> CourseScene::draw_nodes(const std::vector<RouteSample>& ro
                         // the viewport boundary.
                         hills.extend_outer = false;
                         hills.band_count = std::max(road.inner_bands, old.inner_bands);
-                        if (i == count - 1 && far.count == 2 &&
+                        if (i == count - 1 && far.count == 2 && !roads[n - 1][1 - r].hidden &&
+                            !roads[n][1 - r].hidden &&
                             std::max(roads[n - 1][0].inner_bands, roads[n][0].inner_bands) > 3) {
                             const auto& h0 = roads[n - 1][0];
                             append(merge_hill_bridge(
@@ -1030,6 +1195,7 @@ std::vector<DrawNode> CourseScene::draw_nodes(const std::vector<RouteSample>& ro
                             logarithms_));
                     }
                 }
+            if (overlap_gap && i == count - 1) append(overlap_gap_nodes(near, far, n - 1, camera, depths));
             // 0x00443af0 draws a strip's scenery (0x00443b40) after the next
             // nearer strip's terrain: the previous pair's guard rails go here.
             if (i == count - 1) {

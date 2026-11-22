@@ -367,6 +367,48 @@ std::vector<RouteSample> branch_backward(const Course& course, uint32_t offset) 
 
 // 0x00453b60 walks 0x51 samples from each split/merge and rewrites node +0x14 to 0x5100.
 constexpr uint32_t window = 0x51;
+
+// 0x00453b60's separation threshold (snapshot +0x410), the geometric part
+// of TrackRing::probe_window: walk both halves 0x50 samples away from the
+// split (forward) or merge (backward) and keep the first step at which the
+// centre separation clears both inner shoulders by 256. Default 80.
+int32_t window_threshold(const Course& course, uint32_t offset, int32_t direction) {
+    const auto& node = node_at(course, offset);
+    const auto half0 = direction > 0 ? branch_forward(course, node.next) : branch_backward(course, node.next);
+    const auto half1 =
+        direction > 0 ? branch_forward(course, node.previous) : branch_backward(course, node.previous);
+    if (half0.empty() || half1.empty()) throw std::runtime_error("Empty split/merge half");
+    auto at = [&](const std::vector<RouteSample>& half, int32_t k) -> const RouteSample& {
+        const size_t i = std::min(size_t(k), half.size() - 1);
+        return direction > 0 ? half[i] : half[half.size() - 1 - i];
+    };
+    auto bend = [&](int h, int32_t k) { return at(h ? half1 : half0, k).path.bend; };
+    int32_t dx_sep = bend(1, 0) - bend(0, 0), x_sep = 0;
+    if (direction < 0) {
+        dx_sep = -dx_sep;
+        x_sep = -dx_sep;
+    }
+    auto separated = [&](int32_t k) {
+        if (x_sep <= 255) return false;
+        const auto& h0 = at(half0, k);
+        int32_t clearance = 0;
+        if (course.sections.at(h0.section).terrain.kind != TerrainDefinition::Kind::none)
+            clearance = h0.path.shoulder_right + at(half1, k).path.shoulder_left;
+        return clearance + 256 <= x_sep;
+    };
+    if (separated(0)) return 0;
+    for (int32_t i = 1; i <= 0x50; ++i) {
+        if (direction < 0) {
+            dx_sep = int32_t(uint32_t(dx_sep) + uint32_t(bend(0, i - 1)) - uint32_t(bend(1, i - 1)));
+            x_sep = int32_t(uint32_t(x_sep) - uint32_t(dx_sep));
+        } else {
+            x_sep = int32_t(uint32_t(x_sep) + uint32_t(dx_sep));
+            dx_sep = int32_t(uint32_t(dx_sep) + uint32_t(bend(1, i)) - uint32_t(bend(0, i)));
+        }
+        if (separated(i)) return i;
+    }
+    return 80;
+}
 } // namespace
 std::vector<RouteSample> make_route_indexed(const Course& course, const std::vector<int>& choices,
                                             const std::vector<uint32_t>& splits_by_node, int global_branch);
@@ -484,11 +526,13 @@ std::vector<RouteSample> make_route_indexed(const Course& course, const std::vec
         size_t index;
         uint32_t other;
         int branch;
+        uint32_t node;
     };
     struct Merge {
         size_t index;
         uint8_t half;
         uint32_t other;
+        uint32_t node;
     };
     std::vector<Split> splits;
     std::vector<Merge> merges;
@@ -506,11 +550,11 @@ std::vector<RouteSample> make_route_indexed(const Course& course, const std::vec
             auto it = std::find(splits_by_node.begin(), splits_by_node.end(), offset);
             if (it == splits_by_node.end()) throw std::runtime_error("Split node missing from census order");
             const int branch = choices.empty() ? global_branch : choices[size_t(it - splits_by_node.begin())];
-            splits.push_back({route.size(), branch ? node.next : node.previous, branch});
+            splits.push_back({route.size(), branch ? node.next : node.previous, branch, offset});
             offset = branch ? node.previous : node.next;
         } else {
             const uint8_t half = arrived == node.next ? 0 : 1;
-            merges.push_back({route.size(), half, half ? node.next : node.previous});
+            merges.push_back({route.size(), half, half ? node.next : node.previous, offset});
             offset = node.link;
         }
         if (guard == course.nodes.size()) throw std::runtime_error("Cycle in forward course route");
@@ -540,6 +584,8 @@ std::vector<RouteSample> make_route_indexed(const Course& course, const std::vec
     std::vector<Snapshot> snapshot;
     int32_t snapshot_offset = 0;
     const Merge* pending = nullptr;
+    size_t split_index = 0;
+    int32_t threshold = 80;
     for (size_t i = 0; i < route.size(); ++i) {
         auto& sample = route[i];
         auto halves = [&](const PathSample& own, const PathSample& o) {
@@ -571,6 +617,8 @@ std::vector<RouteSample> make_route_indexed(const Course& course, const std::vec
             x_sep = 0;
             dual = true;
             after_split = true;
+            split_index = i;
+            threshold = window_threshold(course, s->node, 1);
             sample.event = RoadEvent::split;
         } else if (dual) {
             // Primary crossing into a new road node, or past the window, drops the other road (0x00452fd0).
@@ -618,6 +666,7 @@ std::vector<RouteSample> make_route_indexed(const Course& course, const std::vec
                 const int32_t o0 = lane_shift(h0->left_q8 - out.left_q8),
                               o1 = lane_shift(out.right_q8 - h1->right_q8);
                 snapshot_offset = primary ? o0 - o1 : o1 - o0;
+                threshold = window_threshold(course, pending->node, -1);
                 other_offset = own_offset + snapshot_offset;
                 dual = true;
                 after_split = false;
@@ -641,6 +690,13 @@ std::vector<RouteSample> make_route_indexed(const Course& course, const std::vec
             sample.other_offset = other_offset;
             sample.dx_sep = dx_sep;
             sample.x_sep = x_sep;
+            // Ring +0x1e: the split entry loads the threshold and each
+            // forward step decrements it; a merge re-entry 81 samples out
+            // loads threshold - 81 and each step increments it.
+            sample.window_threshold = threshold;
+            sample.window_countdown = after_split ? threshold - int32_t(i - split_index)
+                                      : pending   ? threshold - int32_t(pending->index - i)
+                                                  : 0;
         }
     }
     return route;

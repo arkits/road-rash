@@ -1,4 +1,5 @@
 #include "course_scene.hpp"
+#include "track_ring.hpp"
 #include <SDL3/SDL.h>
 #include <filesystem>
 #include <set>
@@ -91,6 +92,88 @@ int main(int argc, char** argv) {
                                 throw std::runtime_error("Napa merge terrain covers the roadway at " +
                                                          std::to_string(sample));
                 }
+            }
+        }
+        {
+            // Reported web corruption on The Peninsula (MEDLY, ~3.1 miles):
+            // past the split at sample 1046 the second road's inner hills
+            // and its wrapped far projection covered the rider's road with a
+            // green curtain. 0x00454890/0x0043be80/0x0043bb30 keep the inner
+            // gap flat while the halves overlap, join the inner hills after,
+            // and 0x00443d70 stops drawing the far half beyond its reach.
+            const auto medly = rr::read_course(assets.read("DATA/COURSES/MEDLY.CRS"));
+            const rr::CourseScene medly_scene(assets, exe, medly, "MEDLY");
+            std::set<uint8_t> pavement;
+            const auto materials = rr::read_road_materials(exe, assets.read("DATA/GLOBAL.RSC"));
+            for (const auto& entry : materials.entries)
+                for (const auto& mip : entry.texture->mips)
+                    pavement.insert(mip.pixels.begin(), mip.pixels.end());
+            const int width = 320;
+            rr::Framebuffer sky(width * 2, 480), frame(width * 2, 480);
+            medly_scene.draw_horizon(sky, 0, width);
+            auto mode = rr::view_mode(true);
+            mode.surface_width = mode.display_width = width * 2;
+            for (bool second : {false, true}) {
+                const auto route = rr::make_route(medly, second);
+                if (route.at(1046).event != rr::RoadEvent::split || !route.at(1127).dual ||
+                    route.at(1128).dual)
+                    throw std::runtime_error("MEDLY split 1046 moved");
+                // Inside the followed half's lanes: half 0 spans -500..250,
+                // half 1 0..500 around its own centre.
+                const rr::Camera camera{second ? 250 : -125, 150};
+                for (uint32_t sample = 1040; sample <= 1135; ++sample) {
+                    medly_scene.draw_horizon(frame, 0, width);
+                    const auto slices = rr::project_road(route, sample * 256 + 128, camera, depths, width);
+                    rr::render_nodes(frame, medly_scene.draw_nodes(route, slices, camera, depths, {}, width),
+                                     mode, 16);
+                    for (int y = 20; y < 80; ++y)
+                        for (int x = width - 10; x < width + 10; ++x)
+                            if (frame.row(y)[x] != sky.row(y)[x])
+                                throw std::runtime_error("MEDLY split terrain covers the sky at " +
+                                                         std::to_string(sample));
+                    for (int y = 400; y < 420; ++y)
+                        for (int x = width - 10; x < width + 10; ++x)
+                            if (!pavement.count(frame.row(y)[x]))
+                                throw std::runtime_error("MEDLY split covers the roadway at " +
+                                                         std::to_string(sample));
+                }
+            }
+            // The route's per-sample window threshold is the ring's
+            // 0x00453b60 measurement for every split and merge.
+            for (const char* name : {"NAPA", "CITY", "HIWAY", "CANYN", "MEDLY"}) {
+                const auto course =
+                    rr::read_course(assets.read(std::string("DATA/COURSES/") + name + ".CRS"));
+                rr::TrackRing ring(course, 0);
+                uint32_t state = 1;
+                ring.setup(
+                    0x3200,
+                    [&] {
+                        state = state * 0x343fdu + 0x269ec3u;
+                        return (state >> 16) & 0x7fffu;
+                    },
+                    [](const rr::RingActor&, uint32_t) {});
+                size_t windows = 0;
+                for (bool second : {false, true}) {
+                    const auto route = rr::make_route(course, second);
+                    for (size_t i = 1; i < route.size(); ++i) {
+                        const auto& sample = route[i];
+                        uint32_t node = 0;
+                        if (sample.event == rr::RoadEvent::split)
+                            node = course.nodes.at(route[i - 1].node).next;
+                        else if (sample.event == rr::RoadEvent::merge_window)
+                            node = course.nodes.at(sample.node).next;
+                        else
+                            continue;
+                        ++windows;
+                        if (ring.window_threshold(node) != sample.window_threshold ||
+                            sample.window_countdown != (sample.event == rr::RoadEvent::split
+                                                            ? sample.window_threshold
+                                                            : sample.window_threshold - 81))
+                            throw std::runtime_error(std::string(name) + " window threshold differs at " +
+                                                     std::to_string(i));
+                    }
+                }
+                if (!windows) throw std::runtime_error(std::string(name) + " has no split/merge windows");
             }
         }
         std::map<unsigned, size_t> building_flags;

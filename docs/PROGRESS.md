@@ -3159,3 +3159,48 @@ messages or rate limits; UDP 40001; startup checks neither disabled nor skipped.
 - New test `server_health` (POSIX only; not built for Windows or the web).
 - Remaining: not yet deployed to `agnee`; the next `net-deploy.yml` run
   carries it.
+
+## 2026-11-22 — Peninsula split rendering (second road over the rider's road)
+
+- Reported on the web build: on The Peninsula (MEDLY) about 3.1 miles in,
+  green terrain bands covered the road, sometimes the whole screen.
+  Cause: since `40829db` a split records the real opposite branch as the
+  second road (before, both halves were the same road drawn twice). The
+  renderer had never handled two separate roads at a split:
+  - the inner hills of each half spread across the other road
+    (`merge_hill_profiles` ran only for merge windows);
+  - the far road kept being projected after the halves were ~44,000 units
+    apart, so its Q16 screen coordinates wrapped into full-screen curtains;
+  - the strip where the second road is dropped paired the wrong half when
+    the route follows half 1 (black block one sample before the collapse).
+- Fix, all from the original's code paths:
+  - `RouteSample` carries the ring countdown `+0x1e` and the window
+    threshold (`0x00453b60` snapshot `+0x410`); `make_route` computes them
+    with `TrackRing::probe_window`'s arithmetic (`window_threshold`).
+  - `CourseScene::draw_nodes` applies `0x00454890` to every two-half slice:
+    countdown > 0 flattens the facing hills/heights and scales the facing
+    shoulders; otherwise it joins the facing hills (height 0 at countdown 0).
+  - `0x0043be80`/`0x0041d500` mode 0 (still overlapping) draws no facing
+    hills or shoulders, only the `0x0043bb30` flat gap: palette `0xf7`
+    between two 12-unit `0xe5` edge strips, or one `0xe5` seam while the far
+    separation is ≤ 24, near ends clipped to depth 210 (`0x0043bdf0`).
+  - `0x00443d70`'s cull: the half the camera does not follow is not drawn
+    once `x_sep` exceeds `(0x004734a0[n] << 16) / depth[(n + 2) * 128]`, or
+    on building terrain after the countdown (`0x00444e30` builds the table).
+  - Where the second road is dropped (not a merge) the camera half continues
+    into the single road; the other half ends (`0x00443d70`).
+- Regression test in `course_scene_test`: MEDLY samples 1040–1135 on both
+  branches keep the sky above and the pavement under the rider; route
+  thresholds equal the ring's for every split/merge on all five courses.
+- Remaining gaps (pre-existing, not part of this report):
+  - City-style splits on building terrain (`0x0040c150` inner gap) are not
+    ported; CITY dual stretches (e.g. samples 3065, 3263) still draw wrong.
+  - At a true merge only half 0's last strip joins the merged road; the
+    original links both halves (with the event-4 far ends) into it.
+  - The event-4 far corners of the `0x0043bb30` seam use this strip's edges
+    projected at the far scale (derived from the record layout, not
+    captured).
+  - The simulation's ring slices do not get `0x00454890`'s flattened inner
+    heights/shoulders; rider ground between two diverging roads may differ.
+  - No original Wine capture covers MEDLY's split; the new rendering is
+    traced from the decompiled code, not compared pixel by pixel.

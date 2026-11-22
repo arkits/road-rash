@@ -27,8 +27,9 @@ struct MergeHillProfiles {
 };
 // 0x00454890, approaching a merge: join the two inward hill profiles in
 // world space. Each road keeps its own exterior profile unchanged.
+// With the ring countdown exactly 0 the joined point sits at height 0.
 MergeHillProfiles merge_hill_profiles(const TerrainSlice&, const TerrainSlice&, int32_t right_shoulder,
-                                      int32_t left_shoulder, int32_t separation);
+                                      int32_t left_shoulder, int32_t separation, bool ground = false);
 // 0x0041d620: connect separated terminal inner hill edges, without extending
 // either inner profile to the screen boundary.
 std::vector<DrawNode> merge_hill_bridge(const std::array<RasterPoint, 4>&, int32_t far_depth,

@@ -2657,3 +2657,56 @@ Measured scope: steal-farm first7872 ticks match with one RNG anchor; the next
 body vertical velocity gap7873 remains open. Component/snapshot tests do not
 establish complete road-neighbor topology or arbitrary per-split route parity.
 See [handoff](agent-handoffs/split-ring-latest-20261104.md) for logs and remaining work.
+
+## Two-road slices: inner gap, cull and collapse (November 22, 2026)
+
+Traced from `analysis/decompiled/` (project exports, reference EXE hash
+`73d7f974…a18a2` checked on the imported copy):
+
+- **Ring entry fields (`0x00454c80`).** `+0x1c` half count, `+0x1e` the
+  traversal countdown (`+0xc`, clamped to −128), `+0x24` the traversal
+  separation `[6]` (`x_sep`, not the centre distance), `+0x28` its slope
+  `[5]`, `+0x2c` the traversal event. The countdown starts at the window
+  threshold on a split entry and decrements per forward sample; a merge
+  re-entry 81 samples out loads `threshold − 81` and increments.
+- **`0x00454890`** (called by `0x00454c80` when `+0x1c > 1`). Countdown > 0:
+  when half 0 is a hill (`+0x3c == 4`) or countdown > 2 the facing pair-B
+  heights (half 0 `+0x144`, half 1 `+0x140`) become 0; for hills the facing
+  profile heights (half 0 `+0xfc/+0x10c/+0x11c`, half 1 `+0xf4/+0x104/+0x114`)
+  become 0; the facing shoulders (`+0x13c`, `+0x138`) become `x_sep/2` each
+  when `x_sep` is below their sum (and the factor at least 0x8000), then scale
+  by `(threshold − countdown)·65536/threshold`, and the outer shoulder edges
+  `+0xec`/`+0xe8` are rebuilt. Countdown ≤ 0 on a hill: the join already
+  documented for merges; countdown 0 puts the joined point at height 0.
+- **`0x00443cd0`.** A two-half record draws both road surfaces
+  (`0x0043c170`, other half first), then only the outer sides
+  (`0x0043bef0(other, 1 − cam)`, `0x0043bef0(own, cam)`), then
+  `0x0043be80` for the facing sides.
+- **`0x0043be80`.** Mode = countdown (+1 on event 6): >0 → 0, 0 → 1, <0 → 2.
+  Half 0 type 4 → `0x0041d500(mode)`; types 1–3 draw the facing sides with
+  `0x0043bef0`; type 0 → `0x0040c150` (not ported).
+- **`0x0041d500` mode 0 → `0x0043bb30`.** Flat `0x0044fd00` quads between
+  half 0's right edge (`+0x58`) and half 1's left edge (`+0x50`), 12 world
+  units wide per edge at each end's scale (`+0x20`): with the far ring
+  entry two-half and its `+0x24 > 0x18`, a `0xf7` gap then a `0xe5` strip on
+  each edge; otherwise one `0xe5` seam (event 4 uses the record's far-scale
+  `+0x34/+0x30/+0x28`). `0x0043bdf0` moves a near end closer than depth 211
+  to depth 210 (`0x00443940` with `0x0046f098[105]`), the second near point
+  `width·scale(210)` to the right.
+- **Cull (`0x00443d70` tail).** `0x00444e30` fills `0x004c1160[n] =
+  (0x004734a0[n] << 16) / 0x0046f098[(n + 2)·128]` for n < 32; slices 32+
+  read `0x004c11e0/e4`, copies of entry 31. Table `0x004734a0`: 3000, 2500,
+  2200, 2000, 1800, 1600, 1400, 1200, 1000, 800, then 700. For each
+  two-half record the non-camera half's draw flag `+0x100` is cleared when
+  `0x004c1160[n] < +0x24`, or on building terrain (camera slice half 0
+  `+0x3c == 0`) once the countdown ends: events 4/6 test their own
+  countdown < 0, other slices require the camera slice two-half and test
+  its countdown < 1. `0x0043bef0` skips a record whose flag is clear.
+- **Collapse (`0x00443d70`).** When the next ring entry is single and not a
+  merge (`+0x2c != 1`), the camera half's last record links to the single
+  record and the other half's record is terminated (next = itself, far
+  points = its own near points). At a merge both halves link to it.
+- **Record layout (`0x00444630`).** `+0x18` depth, `+0x20` scale, `+0x4c`
+  road row, `+0x50`/`+0x58` left/right edge columns (`+0xe0`/`+0xe4` are
+  absolute laterals; the projection adds no centre offset), `+0x100` draw
+  flag (set on projection).
