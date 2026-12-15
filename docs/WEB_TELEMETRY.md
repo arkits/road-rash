@@ -58,10 +58,25 @@ captured. Each error carries `engine_log`: the last 40 engine stderr lines
 
 A tab killed without a JavaScript error (mobile Safari reloading a page that
 used too much memory, a renderer crash) cannot report at that moment. While a
-game runs, localStorage holds `rr-game-session`; a clean return or `pagehide`
+game runs, sessionStorage holds `rr-game-session`; a clean return or `pagehide`
 removes it. A page load that still finds it reports
 `Previous game session ended without a clean exit (<mode>)` with phase
 `unclean_exit`.
+
+That report also says what the killed game was last doing (Sentry extra data and
+PostHog properties), saved every 5 s, on stage changes and on visibility changes:
+
+| Field | Meaning |
+| --- | --- |
+| `loading_stage` | Last loading stage shown, kept after it ends |
+| `loading` | Whether a stage or download was still in progress |
+| `wasm_mb` | Engine memory; it never shrinks, so this is also the peak |
+| `js_heap_mb` | JavaScript heap; Chromium only, and approximate |
+| `page_hidden` | Whether the page was in the background, where browsers discard tabs |
+| `running_s` | Seconds from launch to the last save |
+
+Only these fields are reported. An unloading page fires `visibilitychange` after
+`pagehide`; `telemetry.js` ignores progress then, so a reload is not a crash.
 JS stack locations remain available; this does not add C++/Wasm source maps or
 promise native symbolication. Recovered cache misses are intentionally not errors.
 

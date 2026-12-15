@@ -1,5 +1,16 @@
 # Verification log (all sessions September 28, 2026)
 
+## Unclean-exit context (December 14, 2026)
+
+- `node tests/web_recovery.cjs` and `tests/web_telemetry.cjs` (real SDK bundle):
+  PASS; both failed before the change. Removing the `leaving` guard makes the
+  telemetry test fail with a false crash report.
+- Chromium against the live production engine with the new `app.js` and
+  `telemetry.js`, telemetry intercepted: PASS. Marker showed 17 MB while verifying
+  files and 112 MB while racing; a mid-race reload sent no unclean-exit report.
+- Not exercised: an actual browser-killed tab. The telemetry test seeds a real
+  marker into a fresh tab instead. No C++ changed, so no native build was run.
+
 ## Production web error fixes (December 14, 2026)
 
 Errors were read from PostHog `$exception`, then checked against Sentry once its

@@ -72,7 +72,22 @@ const script = fs.readFileSync(path.join(dist, fs.readdirSync(dist).find(n => /^
         await page.evaluate(() => rrTelemetry.gameStarted('main_game'));
         await page.reload();
         assert.equal(await page.evaluate(() => sessionStorage.getItem('rr-game-session')),null,'pagehide clears a live session');
-        await page.evaluate(() => rrTelemetry.gameStarted('main_game'));
+        // Unloading fires visibilitychange after pagehide; saving progress then
+        // must not turn an ordinary reload into a crash report.
+        await page.evaluate(() => {
+            rrTelemetry.gameStarted('main_game');
+            document.addEventListener('visibilitychange', () => rrTelemetry.gameProgress({page_hidden:document.hidden}));
+        });
+        await page.reload();
+        assert.equal(await page.evaluate(() => sessionStorage.getItem('rr-game-session')),null,'progress saved during unload is ignored');
+        await page.evaluate(() => {
+            rrTelemetry.gameProgress({loading_stage:'before start'});
+            if (sessionStorage.getItem('rr-game-session')) throw new Error('progress without a game');
+            rrTelemetry.gameStarted('main_game');
+            rrTelemetry.gameProgress({loading_stage:'Verifying game files...', loading:true, wasm_mb:96});
+            rrTelemetry.gameProgress({loading:false, wasm_mb:104, js_heap_mb:38, page_hidden:true, save:'secret-save'});
+        });
+        const marker = await page.evaluate(() => sessionStorage.getItem('rr-game-session'));
         const next = await context.newPage();
         await next.goto('https://road-rash.archit.xyz/');
         assert.equal(await next.evaluate(() => sessionStorage.getItem('rr-game-session')),null,'another tab has no stale game');
@@ -80,11 +95,20 @@ const script = fs.readFileSync(path.join(dist, fs.readdirSync(dist).find(n => /^
         assert.ok(await page.evaluate(() => sessionStorage.getItem('rr-game-session')),'another tab cannot clear the live marker');
         // Simulate a killed renderer retaining per-tab sessionStorage: seed the
         // restored page before telemetry loads; no pagehide ran in the old renderer.
-        await next.addInitScript(() => sessionStorage.setItem('rr-game-session',JSON.stringify({mode:'main_game'})));
+        await next.addInitScript(value => sessionStorage.setItem('rr-game-session',value),marker);
         await next.reload();
         await assertEventually(() => envelopes.some(x=>x.includes('without a clean exit (main_game)') && x.includes('unclean_exit')) &&
             exceptions().some(x=>x.properties.phase==='unclean_exit'));
         assert.equal(await next.evaluate(() => sessionStorage.getItem('rr-game-session')),null);
+        // The report says what the killed game was last doing, in both services.
+        const context7 = {loading_stage:'Verifying game files...', loading:false, wasm_mb:104, js_heap_mb:38, page_hidden:true, running_s:0};
+        const sentryExit = envelopes.filter(x=>x.includes('unclean_exit')).map(x=>JSON.parse(x.split('\n')[2])).at(-1);
+        const posthogExit = exceptions().find(x=>x.properties.phase==='unclean_exit').properties;
+        for (const [key,value] of Object.entries(context7)) {
+            assert.equal(sentryExit.extra[key],value,'Sentry '+key);
+            assert.equal(posthogExit[key],value,'PostHog '+key);
+        }
+        assert.ok(!JSON.stringify([sentryExit,posthogExit]).includes('secret-save'),'only known fields are reported');
         await next.close();
         const before = [envelopes.length,analytics.length];
         await page.goto('http://localhost/');

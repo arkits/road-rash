@@ -53,6 +53,14 @@ Detailed evidence is in [REVERSE_ENGINEERING.md](REVERSE_ENGINEERING.md) and tes
 
 ## Timeline
 
+### December 14, 2026: context for unclean web exits (ROAD-RASH-7)
+
+- The per-tab game marker now keeps engine memory, JS heap, last loading stage,
+  page visibility and running time; the next page load attaches them to the
+  unclean-exit report. See [WEB_TELEMETRY.md](WEB_TELEMETRY.md).
+- Remaining: diagnostics only. The cause of ROAD-RASH-7 is still unknown, and the
+  three existing events cannot gain this data.
+
 ### December 14, 2026: production web errors (plan 23)
 
 - Game file verification now runs inside the download retry, and every retry

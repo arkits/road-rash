@@ -16,7 +16,7 @@ async function fixture(options = {}) {
             removeAttribute(name){attributes.delete(name);}, replaceChildren(){}});
         return elements.get(id);
     };
-    const events = {}, reports = [], tracks = [], calls = [], fetches = [], args = [], delays = [], requests = [];
+    const events = {}, reports = [], tracks = [], calls = [], fetches = [], args = [], delays = [], requests = [], progress = [], intervals = [];
     const bytes = new Uint8Array([1,2,3]);
     const hash = Buffer.from(await webcrypto.subtle.digest('SHA-256', bytes)).toString('hex');
     const files = ['TEXT/BADLOC.DLL','TEXT/FUTR.DLL','TEXT/FUTB.DLL','TEXT/FUTD.DLL'].map(path=>({path,hash,size:3}));
@@ -31,7 +31,7 @@ async function fixture(options = {}) {
         ccall(name){calls.push(name); if(name==='main') {if(options.gameError) engine.gameError=options.gameError;return options.exitCode || 0;}},
         SDL3:{}};
     const sandbox = {console:{log(){},warn(){}}, File, Uint8Array, DataView, Set, Map, Error, DOMException,
-        crypto:webcrypto, performance, setTimeout:(fn,ms)=>{delays.push(ms);return setTimeout(fn,0);}, setInterval:()=>0, clearInterval(){},
+        crypto:webcrypto, performance, setTimeout:(fn,ms)=>{delays.push(ms);return setTimeout(fn,0);}, setInterval:(fn,ms)=>intervals.push({fn,ms}), clearInterval(){},
         URL, URLSearchParams, AbortController, history:{replaceState(){}},
         matchMedia:()=>({matches:false,addEventListener(){}}),
         FontFace:class {async load(){return this;}},
@@ -56,13 +56,13 @@ async function fixture(options = {}) {
         },
         createRoadRash:async module=>{factories++;if(options.wasmBlocked || (options.wasmTransient && factories===1)){module.onAbort('fetch failed');throw new Error('wasm fetch failed');}return engine;},
         location:{reload(){},search:options.search||'',href:'https://localhost/'+(options.search||''),protocol:'https:',host:'localhost'},addEventListener(){}};
-    sandbox.window={isSecureContext:true,addEventListener(){},rrTelemetry:{track:(...args)=>tracks.push(args),error:(...args)=>reports.push(args),log(){},gameStarted(){},gameStopped(){calls.push('stopped');}}};
+    sandbox.window={isSecureContext:true,addEventListener(){},rrTelemetry:{track:(...args)=>tracks.push(args),error:(...args)=>reports.push(args),log(){},gameStarted(){},gameProgress:details=>progress.push({...details}),gameStopped(){calls.push('stopped');}}};
     if(options.missingOPFS) sandbox.navigator.storage={};
     if('WebAssembly' in options) sandbox.WebAssembly=options.WebAssembly;
     context=vm.createContext(sandbox);
     vm.runInContext(app,context);
     for(let i=0;i<100 && element('ready').hidden && element('retry').hidden;i++) await new Promise(r=>setTimeout(r,2));
-    return {element, reports, tracks, delays, requests, faults, document:sandbox.document, calls, fetches, engine, events, args, eval:code=>vm.runInContext(code,context),
+    return {element, reports, tracks, progress, intervals, delays, requests, faults, document:sandbox.document, calls, fetches, engine, events, args, eval:code=>vm.runInContext(code,context),
         counts:()=>({storageTries,syncTries,factories})};
 }
 (async()=>{
@@ -182,6 +182,28 @@ async function fixture(options = {}) {
     mobile.document.hidden=false; mobile.events.visibilitychange();
     assert.equal((await hidden).size,3);
     console.log('PASS running game rides out network loss and backgrounding, launcher fails fast');
+    // ROAD-RASH-7: a killed tab reports nothing itself, so the running game keeps
+    // its memory use and last loading stage up to date for the next page load.
+    const live=await fixture();
+    const heartbeat=live.intervals.find(i=>i.ms===5000);
+    heartbeat.fn();
+    assert.equal(live.progress.length,0,'the launcher records nothing');
+    live.eval('running = true');
+    live.engine.HEAPU8=new Uint8Array(96*1048576);
+    live.engine.webLoading('Verifying game files...',1,341);
+    assert.deepEqual(live.progress.at(-1),{loading_stage:'Verifying game files...',loading:true,wasm_mb:96,js_heap_mb:undefined,page_hidden:false});
+    const saved=live.progress.length;
+    live.engine.webLoading('Verifying game files...',2,341);
+    assert.equal(live.progress.length,saved,'not saved again for every verified file');
+    live.engine.webLoading('');
+    live.engine.HEAPU8=new Uint8Array(104*1048576);
+    heartbeat.fn();
+    assert.equal(live.progress.at(-1).wasm_mb,104,'memory growth is followed');
+    assert.equal(live.progress.at(-1).loading_stage,'Verifying game files...','the last stage is kept after it ends');
+    assert.equal(live.progress.at(-1).loading,false);
+    live.document.hidden=true; live.events.visibilitychange();
+    assert.equal(live.progress.at(-1).page_hidden,true);
+    console.log('PASS running game keeps memory, loading stage and visibility for an unclean exit');
     // Production: engine compile failures that no retry can fix.
     const blocked=class {constructor(){throw new Error('Wasm code generation disallowed by embedder');}};
     const noSimd=class {constructor(bytes){if(bytes.length>8) throw new Error('Wasm SIMD unsupported');}};

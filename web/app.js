@@ -1,9 +1,9 @@
 'use strict';
 // Hosted deployments fetch verified assets on demand; local disc import remains available.
-const telemetry = window.rrTelemetry || {track() {}, error() {}, log() {}, gameStarted() {}, gameStopped() {}};
+const telemetry = window.rrTelemetry || {track() {}, error() {}, log() {}, gameStarted() {}, gameProgress() {}, gameStopped() {}};
 const $ = id => document.getElementById(id);
 let engine, storageRoot, assetDirectory, references, importing = false, cancelled = false, running = false;
-let loadingStage = '', downloadingAssets = 0, loadingCompleted = -1, loadingTotal = -1;
+let loadingStage = '', lastLoadingStage = '', downloadingAssets = 0, loadingCompleted = -1, loadingTotal = -1;
 let persistentSaves = false, storageWarning = '', reconnecting = 0;
 // Retry transient network/HTTP failures, including reading a truncated body.
 // Immutable assets are still size/hash checked by their caller.
@@ -46,6 +46,25 @@ function unsupportedEngine() {
         message: 'This browser is blocking WebAssembly, which the game needs. Turn off enhanced security for this site or use another browser, then reload.'};
     if (!compiles([...header, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11])) return {reason: 'simd_missing',
         message: 'This browser or processor does not support WebAssembly SIMD, which the game needs. Update your browser or use a newer device.'};
+}
+// A tab killed by the browser cannot report anything. Keep what the game was
+// doing for the next page load to attach to its unclean-exit report.
+function saveProgress() {
+    if (!running) return;
+    const megabytes = bytes => bytes === undefined ? undefined : Math.round(bytes / 1048576);
+    telemetry.gameProgress({
+        loading_stage: lastLoadingStage, loading: Boolean(loadingStage || downloadingAssets),
+        wasm_mb: megabytes(engine.HEAPU8.buffer.byteLength),
+        js_heap_mb: megabytes(performance.memory?.usedJSHeapSize), // Chromium only
+        page_hidden: Boolean(document.hidden)
+    });
+}
+setInterval(saveProgress, 5000);
+function setLoadingStage(stage) {
+    const changed = stage !== loadingStage;
+    loadingStage = stage;
+    if (stage) lastLoadingStage = stage;
+    if (changed) saveProgress();
 }
 function updateLoading() {
     $('loading-message').textContent = reconnecting ? 'Connection lost. Reconnecting…' : loadingStage || 'Downloading game data…';
@@ -336,7 +355,7 @@ async function startGame(quick, room) {
     telemetry.gameStarted(mode);
     document.body.classList.add('playing');
     loadingCompleted = loadingTotal = -1;
-    loadingStage = 'Starting game…'; updateLoading();
+    setLoadingStage('Starting game…'); updateLoading();
     $('setup').hidden = true; $('canvas').hidden = false; $('loading').hidden = false;
     $('fullscreen').disabled = !fullscreenRequest(); $('reload').hidden = false;
     $('state').textContent = 'Playing';
@@ -918,6 +937,7 @@ $('rotate-hint').onclick = () => { rotateDismissed = true; updateRotateHint(); }
 matchMedia('(orientation: portrait)').addEventListener('change', updateRotateHint);
 // SDL receives these events too; prevent browser scrolling while the game owns focus.
 document.addEventListener('visibilitychange', () => {
+    saveProgress();
     if (running) call('rr_web_visibility', null, ['number'], [document.hidden ? 1 : 0]);
     else if (!document.hidden) refreshRooms();
 });
@@ -967,7 +987,7 @@ window.addEventListener('keydown', event => {
             }
         }
         engine.webLoading = (stage, completed = -1, total = -1) => {
-            loadingStage = stage;
+            setLoadingStage(stage);
             loadingCompleted = completed;
             loadingTotal = total;
             updateLoading();

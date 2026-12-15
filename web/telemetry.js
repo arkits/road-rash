@@ -17,6 +17,12 @@ const engineLog = [];
 const engineTail = () => engineLog.join('\n');
 // Set while a game runs; a page kill (e.g. a mobile out-of-memory reload) leaves it behind.
 const sessionKey = 'rr-game-session';
+let session, leaving = false;
+const saveSession = () => { if (session && !leaving) storage(s => s.setItem(sessionKey, JSON.stringify(session))); };
+// What a killed game was last doing: fixed engine stage names, sizes and flags only.
+const progressFields = {loading_stage: 'string', loading: 'boolean', wasm_mb: 'number', js_heap_mb: 'number', page_hidden: 'boolean', running_s: 'number'};
+const progressOf = record => Object.fromEntries(Object.entries(progressFields)
+    .filter(([key, type]) => typeof record?.[key] === type).map(([key]) => [key, record[key]]));
 // Per-tab storage survives a renderer reload without treating another active
 // game tab as a crashed session, or letting its pagehide erase this tab's marker.
 const storage = operation => { try { return operation(sessionStorage); } catch (_) { return undefined; } };
@@ -89,20 +95,25 @@ window.rrTelemetry = Object.freeze({
         }
         safe(() => posthog.capture(name, data));
     },
-    error(error, phase) {
+    error(error, phase, details = {}) {
         if (!enabled) return;
         const exception = error instanceof Error ? error : new Error(error?.message || String(error));
         if (!(error instanceof Error) && error?.name) exception.name = error.name;
-        safe(() => Sentry.captureException(exception, {tags: {phase}}));
-        safe(() => posthog.captureException(exception, {phase}));
+        safe(() => Sentry.captureException(exception, {tags: {phase}, extra: details}));
+        safe(() => posthog.captureException(exception, {...details, phase}));
         this.track('web_error', {phase});
     },
     log(line) {
         engineLog.push(String(line).slice(0, 300));
         if (engineLog.length > 40) engineLog.shift();
     },
-    gameStarted(mode) { storage(s => s.setItem(sessionKey, JSON.stringify({mode, started: Date.now()}))); },
-    gameStopped() { storage(s => s.removeItem(sessionKey)); }
+    gameStarted(mode) { session = {mode, started: Date.now()}; saveSession(); },
+    gameProgress(details) {
+        if (!session) return;
+        Object.assign(session, progressOf(details), {running_s: Math.round((Date.now() - session.started) / 1000)});
+        saveSession();
+    },
+    gameStopped() { session = undefined; storage(s => s.removeItem(sessionKey)); }
 });
 window.rrTelemetry.track('$pageview');
 // A previous game that never reached gameStopped or pagehide: the tab was killed
@@ -110,8 +121,11 @@ window.rrTelemetry.track('$pageview');
 const previous = storage(s => s.getItem(sessionKey));
 if (previous) {
     window.rrTelemetry.gameStopped();
-    let mode;
-    try { mode = JSON.parse(previous).mode; } catch (_) {}
-    window.rrTelemetry.error(new Error('Previous game session ended without a clean exit (' + (mode || 'unknown') + ')'), 'unclean_exit');
+    let record;
+    try { record = JSON.parse(previous); } catch (_) {}
+    window.rrTelemetry.error(new Error('Previous game session ended without a clean exit (' + (record?.mode || 'unknown') + ')'), 'unclean_exit', progressOf(record));
 }
-addEventListener('pagehide', () => window.rrTelemetry.gameStopped());
+// An unloading page still fires visibilitychange after pagehide, so later
+// progress must not bring the marker back unless the page itself returns.
+addEventListener('pagehide', () => { leaving = true; storage(s => s.removeItem(sessionKey)); });
+addEventListener('pageshow', () => { leaving = false; saveSession(); });
