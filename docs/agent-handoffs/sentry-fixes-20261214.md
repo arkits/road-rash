@@ -26,8 +26,8 @@ project 688403 `$exception` events after October 27 (11 events). Also changed:
 
 ## Checks / remaining work
 
-- Reconnect the Sentry connector, then compare its issue list and resolve the
-  fixed issues there. Nothing was changed in Sentry or PostHog.
+- Deployed and verified. Sentry: J, F, H resolved in `32388c4`; 7, G, 3, 8, A left
+  open (see PROGRESS.md). PostHog issue statuses were not changed.
 - The shared checkout has unrelated deleted `analysis/` files and untracked
   logs/handoffs that predate this session; they were left alone and not staged.
 

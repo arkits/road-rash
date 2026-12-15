@@ -2,8 +2,9 @@
 
 ## Production web error fixes (December 14, 2026)
 
-Errors were read from PostHog `$exception` (the Sentry connector sign-in was refused;
-Sentry itself was not consulted and no issue status was changed).
+Errors were read from PostHog `$exception`, then checked against Sentry once its
+connector was signed in again. ROAD-RASH-J, -F and -H were resolved in `32388c4`
+after its deployment passed every hosted check (GitHub Actions run 49456545970).
 
 - `node tests/web_recovery.cjs`: PASS. The new checks failed before the fix at
   `Game file failed verification`; they cover cache-bypassing retry, bounded

@@ -66,7 +66,11 @@ Detailed evidence is in [REVERSE_ENGINEERING.md](REVERSE_ENGINEERING.md) and tes
 - The three `vector` crashes (October 30, November 6) predate `20fb4c0`. The one
   full stack matches that cop-bank fix; none recurred in 309 later game starts.
 - Remaining: the source of the single damaged `ROADRASH.EXE` response is unknown;
-  one unclean exit (December 14) carries no cause. CPUs without Wasm SIMD stay unsupported.
+  three unclean exits since November 19 (ROAD-RASH-7) carry no cause. CPUs without
+  Wasm SIMD stay unsupported. ROAD-RASH-G and -3 are one page load (November 24)
+  whose `#canvas` and `#status` were gone after startup began; not reproduced, and
+  no launcher code removes them. ROAD-RASH-8 and -A (October 26) stay open: never
+  reproduced, no events left in Sentry.
 
 ### November 8, 2026: crashed cop draws from the cop animation bank (Sentry ROAD-RASH-E)
 
