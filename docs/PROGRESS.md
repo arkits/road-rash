@@ -53,6 +53,21 @@ Detailed evidence is in [REVERSE_ENGINEERING.md](REVERSE_ENGINEERING.md) and tes
 
 ## Timeline
 
+### December 14, 2026: production web errors (plan 23)
+
+- Game file verification now runs inside the download retry, and every retry
+  bypasses the HTTP cache. Before, one damaged response ended the game at once
+  and could be served again from the cache, where assets are immutable for a
+  year. Corrupt data is still never accepted; the error reports received/expected bytes.
+- A running game rides out about 30 s of connection loss (was 750 ms), shows
+  "Connection lost. Reconnecting…", and spends no attempts while the page is hidden.
+- The launcher detects blocked WebAssembly and missing SIMD before loading the
+  engine and explains them. They are counted as `unsupported_browser`, not errors.
+- The three `vector` crashes (October 30, November 6) predate `20fb4c0`. The one
+  full stack matches that cop-bank fix; none recurred in 309 later game starts.
+- Remaining: the source of the single damaged `ROADRASH.EXE` response is unknown;
+  one unclean exit (December 14) carries no cause. CPUs without Wasm SIMD stay unsupported.
+
 ### November 8, 2026: crashed cop draws from the cop animation bank (Sentry ROAD-RASH-E)
 
 - Production web build `40829db` threw `vector::at` in `select_actor_view`

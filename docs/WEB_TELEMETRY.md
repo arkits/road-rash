@@ -38,6 +38,7 @@ prevent playing. Localhost and other hostnames never initialize either SDK.
 | `disc_import_start` | source: iso or folder |
 | `disc_import_complete`, `disc_import_cancelled` | Import outcome |
 | `fullscreen` | Successful fullscreen entry |
+| `unsupported_browser` | The engine cannot compile; `reason`: wasm_blocked or simd_missing. Not reported as an error |
 | `web_error` | phase only; details go to Sentry and PostHog `$exception` |
 | `$exception` | PostHog error tracking: every handled `rrTelemetry.error` (with `phase`) plus uncaught errors and rejections; `release` and `engine_log` attached |
 

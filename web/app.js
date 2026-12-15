@@ -4,13 +4,15 @@ const telemetry = window.rrTelemetry || {track() {}, error() {}, log() {}, gameS
 const $ = id => document.getElementById(id);
 let engine, storageRoot, assetDirectory, references, importing = false, cancelled = false, running = false;
 let loadingStage = '', downloadingAssets = 0, loadingCompleted = -1, loadingTotal = -1;
-let persistentSaves = false, storageWarning = '';
+let persistentSaves = false, storageWarning = '', reconnecting = 0;
 // Retry transient network/HTTP failures, including reading a truncated body.
 // Immutable assets are still size/hash checked by their caller.
 async function fetchData(url, decode, options) {
     for (let attempt = 0; ; attempt++) {
         try {
-            const response = await fetch(url, options);
+            // A damaged response may sit in the HTTP cache, where immutable
+            // assets stay for a year. Every retry goes back to the server.
+            const response = await fetch(url, attempt ? {...options, cache: 'reload'} : options);
             if (!response.ok && response.status !== 404) {
                 const error = new Error('Game server returned HTTP ' + response.status);
                 error.retryable = response.status >= 500 || response.status === 429;
@@ -18,13 +20,35 @@ async function fetchData(url, decode, options) {
             }
             return await decode(response);
         } catch (error) {
-            if (attempt >= 2 || error.retryable === false) throw error;
-            await new Promise(resolve => setTimeout(resolve, 250 * (attempt + 1)));
+            // fetch() reports connection loss as a TypeError. A running game cannot
+            // continue without the file, so it rides out about 30 s of it.
+            const offline = running && error.name === 'TypeError';
+            if (attempt >= (offline ? 8 : 2) || error.retryable === false) throw error;
+            if (offline) { reconnecting++; updateLoading(); }
+            try { await retryDelay(Math.min(8000, 250 * 2 ** attempt)); }
+            finally { if (offline) { reconnecting--; updateLoading(); } }
         }
     }
 }
+// Mobile browsers cut the network of a hidden page, so wait until it is shown.
+const retryDelay = ms => new Promise(resolve => setTimeout(() => {
+    if (document.hidden) document.addEventListener('visibilitychange', () => resolve(), {once: true});
+    else resolve();
+}, ms));
+// Failures to compile the engine that no retry can fix. The first module is
+// empty; the second is one SIMD instruction (the engine is built with -msimd128).
+function unsupportedEngine() {
+    const compiles = bytes => {
+        try { return Boolean(new WebAssembly.Module(new Uint8Array(bytes))); } catch { return false; }
+    };
+    const header = [0, 97, 115, 109, 1, 0, 0, 0];
+    if (!compiles(header)) return {reason: 'wasm_blocked',
+        message: 'This browser is blocking WebAssembly, which the game needs. Turn off enhanced security for this site or use another browser, then reload.'};
+    if (!compiles([...header, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11])) return {reason: 'simd_missing',
+        message: 'This browser or processor does not support WebAssembly SIMD, which the game needs. Update your browser or use a newer device.'};
+}
 function updateLoading() {
-    $('loading-message').textContent = loadingStage || 'Downloading game data…';
+    $('loading-message').textContent = reconnecting ? 'Connection lost. Reconnecting…' : loadingStage || 'Downloading game data…';
     const measured = loadingTotal > 0 && loadingCompleted >= 0;
     const percent = measured ? Math.floor(100 * Math.min(loadingCompleted, loadingTotal) / loadingTotal) : 0;
     const track = $('loading-progress');
@@ -104,16 +128,18 @@ async function restoreHostedAssets() {
             }
             downloadingAssets++; updateLoading();
             try {
-                const bytes = await fetchData('game-assets/' + record.hash, result => {
+                const bytes = await fetchData('game-assets/' + record.hash, async result => {
                     if (result.status === 404) {
                         const error = new Error('Game file unavailable: ' + path);
                         error.retryable = false;
                         throw error;
                     }
-                    return result.arrayBuffer();
+                    const data = await result.arrayBuffer();
+                    // Verified per attempt: a truncated or replaced body is fetched again.
+                    if (data.byteLength !== record.size || await digest(data) !== record.hash)
+                        throw new Error(`Game file failed verification: ${path} (received ${data.byteLength} of ${record.size} bytes)`);
+                    return data;
                 });
-                if (bytes.byteLength !== record.size || await digest(bytes) !== record.hash)
-                    throw new Error('Game file failed verification: ' + path);
                 // A full/evicted cache must not prevent playing downloaded data.
                 try { if (cache) { await writeFile(cache, record.hash, bytes); verified.add(record.hash); } }
                 catch (error) { console.warn('Game file could not be cached:', error); }
@@ -901,6 +927,12 @@ window.addEventListener('keydown', event => {
 (async () => {
     try {
         if (!window.isSecureContext) throw new Error('Open this page over HTTPS to play.');
+        const unsupported = unsupportedEngine();
+        if (unsupported) {
+            telemetry.track('unsupported_browser', {reason: unsupported.reason});
+            status(unsupported.message, true);
+            return;
+        }
         references = await fetchData('references.json', response => {
             if (!response.ok) throw new Error('Game reference list unavailable. Reload to retry.');
             return response.json();

@@ -1,5 +1,21 @@
 # Verification log (all sessions September 28, 2026)
 
+## Production web error fixes (December 14, 2026)
+
+Errors were read from PostHog `$exception` (the Sentry connector sign-in was refused;
+Sentry itself was not consulted and no issue status was changed).
+
+- `node tests/web_recovery.cjs`: PASS. The new checks failed before the fix at
+  `Game file failed verification`; they cover cache-bypassing retry, bounded
+  corruption, a 30 s outage, a hidden page, blocked WebAssembly and missing SIMD.
+- `tests/web_telemetry.cjs` with the rebuilt SDK bundle: PASS.
+- Chromium 151 against the live production engine and assets with only `app.js`
+  replaced and telemetry intercepted: PASS for `--jitless` (explained, no page
+  error), a replaced `ROADRASH.EXE` body (recovered on attempt 2), and 5 s offline
+  during startup followed by a running Quick Race.
+- Missing SIMD was simulated only; no such CPU was available. No C++ changed, so no
+  native build or CTest was run.
+
 ## Crashed cop uses the cop animation bank (November 8, 2026)
 
 Sentry ROAD-RASH-E (web build `40829db`): `vector::at` thrown from

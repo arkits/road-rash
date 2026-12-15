@@ -78,13 +78,13 @@ if (enabled) {
     }));
 }
 const allowed = new Set(['$pageview', 'launcher_ready', 'game_start', 'game_exit', 'launcher_exit',
-    'connection_retry', 'disc_import_start', 'disc_import_complete', 'disc_import_cancelled', 'web_error', 'fullscreen']);
+    'connection_retry', 'disc_import_start', 'disc_import_complete', 'disc_import_cancelled', 'web_error', 'fullscreen', 'unsupported_browser']);
 window.rrTelemetry = Object.freeze({
     track(name, properties = {}) {
         if (!enabled || !allowed.has(name)) return;
         // Deliberate allowlist: never send disc bytes, saves, filenames or input.
         const data = {release};
-        for (const key of ['mode', 'course', 'character', 'source', 'phase', 'duration_ms']) {
+        for (const key of ['mode', 'course', 'character', 'source', 'phase', 'duration_ms', 'reason']) {
             if (['string', 'number'].includes(typeof properties[key])) data[key] = properties[key];
         }
         safe(() => posthog.capture(name, data));
