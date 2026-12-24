@@ -85,7 +85,7 @@ const script = fs.readFileSync(path.join(dist, fs.readdirSync(dist).find(n => /^
             if (sessionStorage.getItem('rr-game-session')) throw new Error('progress without a game');
             rrTelemetry.gameStarted('main_game');
             rrTelemetry.gameProgress({loading_stage:'Verifying game files...', loading:true, wasm_mb:96});
-            rrTelemetry.gameProgress({loading:false, wasm_mb:104, js_heap_mb:38, page_hidden:true, save:'secret-save'});
+            rrTelemetry.gameProgress({loading:false, wasm_mb:104, js_heap_mb:38, page_hidden:false, save:'secret-save'});
         });
         const marker = await page.evaluate(() => sessionStorage.getItem('rr-game-session'));
         const next = await context.newPage();
@@ -93,6 +93,16 @@ const script = fs.readFileSync(path.join(dist, fs.readdirSync(dist).find(n => /^
         assert.equal(await next.evaluate(() => sessionStorage.getItem('rr-game-session')),null,'another tab has no stale game');
         assert.ok(!envelopes.some(x=>x.includes('unclean_exit')),'a live game in another tab is not a crash');
         assert.ok(await page.evaluate(() => sessionStorage.getItem('rr-game-session')),'another tab cannot clear the live marker');
+        // A tab discarded in the background is normal on phones and not reported.
+        const discarded = await context.newPage();
+        await discarded.addInitScript(value => sessionStorage.setItem('rr-game-session',value),
+            JSON.stringify({...JSON.parse(marker),page_hidden:true}));
+        await discarded.goto('https://road-rash.archit.xyz/');
+        assert.equal(await discarded.evaluate(() => sessionStorage.getItem('rr-game-session')),null,'a discarded game leaves no marker');
+        await discarded.evaluate(() => rrTelemetry.error(new Error('after discard'),'game'));
+        await assertEventually(() => envelopes.some(x=>x.includes('after discard')));
+        assert.ok(!envelopes.some(x=>x.includes('unclean_exit')),'a background discard is not a crash');
+        await discarded.close();
         // Simulate a killed renderer retaining per-tab sessionStorage: seed the
         // restored page before telemetry loads; no pagehide ran in the old renderer.
         await next.addInitScript(value => sessionStorage.setItem('rr-game-session',value),marker);
@@ -101,7 +111,7 @@ const script = fs.readFileSync(path.join(dist, fs.readdirSync(dist).find(n => /^
             exceptions().some(x=>x.properties.phase==='unclean_exit'));
         assert.equal(await next.evaluate(() => sessionStorage.getItem('rr-game-session')),null);
         // The report says what the killed game was last doing, in both services.
-        const context7 = {loading_stage:'Verifying game files...', loading:false, wasm_mb:104, js_heap_mb:38, page_hidden:true, running_s:0};
+        const context7 = {loading_stage:'Verifying game files...', loading:false, wasm_mb:104, js_heap_mb:38, page_hidden:false, running_s:0};
         const sentryExit = envelopes.filter(x=>x.includes('unclean_exit')).map(x=>JSON.parse(x.split('\n')[2])).at(-1);
         const posthogExit = exceptions().find(x=>x.properties.phase==='unclean_exit').properties;
         for (const [key,value] of Object.entries(context7)) {

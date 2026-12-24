@@ -123,7 +123,9 @@ if (previous) {
     window.rrTelemetry.gameStopped();
     let record;
     try { record = JSON.parse(previous); } catch (_) {}
-    window.rrTelemetry.error(new Error('Previous game session ended without a clean exit (' + (record?.mode || 'unknown') + ')'), 'unclean_exit', progressOf(record));
+    // Phones routinely discard background tabs to free memory; that is not a crash.
+    if (record?.page_hidden !== true)
+        window.rrTelemetry.error(new Error('Previous game session ended without a clean exit (' + (record?.mode || 'unknown') + ')'), 'unclean_exit', progressOf(record));
 }
 // An unloading page still fires visibilitychange after pagehide, so later
 // progress must not bring the marker back unless the page itself returns.

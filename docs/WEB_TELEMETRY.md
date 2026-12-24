@@ -61,7 +61,8 @@ used too much memory, a renderer crash) cannot report at that moment. While a
 game runs, sessionStorage holds `rr-game-session`; a clean return or `pagehide`
 removes it. A page load that still finds it reports
 `Previous game session ended without a clean exit (<mode>)` with phase
-`unclean_exit`.
+`unclean_exit`, unless the game was last seen in the background: phones discard
+hidden tabs to free memory, and that is not a crash (Sentry ROAD-RASH-7).
 
 That report also says what the killed game was last doing (Sentry extra data and
 PostHog properties), saved every 5 s, on stage changes and on visibility changes:
@@ -72,7 +73,7 @@ PostHog properties), saved every 5 s, on stage changes and on visibility changes
 | `loading` | Whether a stage or download was still in progress |
 | `wasm_mb` | Engine memory; it never shrinks, so this is also the peak |
 | `js_heap_mb` | JavaScript heap; Chromium only, and approximate |
-| `page_hidden` | Whether the page was in the background, where browsers discard tabs |
+| `page_hidden` | Whether the page was in the background; `true` is not reported |
 | `running_s` | Seconds from launch to the last save |
 
 Only these fields are reported. An unloading page fires `visibilitychange` after
