@@ -1,0 +1,3 @@
+#!/bin/sh
+# Deploy only the road-rash web app from a code archive on stdin.
+exec /usr/bin/dokku git:from-archive road-rash --

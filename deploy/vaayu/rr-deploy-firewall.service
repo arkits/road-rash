@@ -1,0 +1,12 @@
+[Unit]
+Description=Block network access for road-rash CI deploy users
+Before=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/rr-deploy-firewall
+
+[Install]
+WantedBy=multi-user.target

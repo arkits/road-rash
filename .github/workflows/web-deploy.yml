@@ -75,16 +75,17 @@ jobs:
           node tests/web_bundle_cache.cjs
           node tests/web_telemetry.cjs
           node tests/web_recovery.cjs
-      - name: Deploy to Dokku
+      - name: Deploy to Dokku on vaayu
         env:
-          DEPLOY_KEY: ${{ secrets.DOKKU_ROAD_RASH_KEY }}
-          KNOWN_HOSTS: ${{ vars.DOKKU_ROAD_RASH_KNOWN_HOSTS }}
+          DEPLOY_KEY: ${{ secrets.VAAYU_ROAD_RASH_KEY }}
+          KNOWN_HOSTS: ${{ vars.VAAYU_KNOWN_HOSTS }}
         run: |
           install -m 700 -d ~/.ssh
           printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/road-rash
           chmod 600 ~/.ssh/road-rash
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
-          ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -i ~/.ssh/road-rash root@5.161.142.20 < build-deploy.tar.gz
+          ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -i ~/.ssh/road-rash rr-web-deploy@vaayu.exe.xyz < build-deploy.tar.gz
       - name: Verify deployed revision and health
         run: |
           curl --fail --retry 12 --retry-delay 5 --retry-all-errors https://road-rash.archit.xyz/healthz

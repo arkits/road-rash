@@ -54,15 +54,15 @@ jobs:
           name: rr-netd-code-only
       - name: Deploy restricted code archive
         env:
-          DEPLOY_KEY: ${{ secrets.DOKKU_ROAD_RASH_NET_KEY }}
-          KNOWN_HOSTS: ${{ vars.DOKKU_ROAD_RASH_KNOWN_HOSTS }}
+          DEPLOY_KEY: ${{ secrets.VAAYU_ROAD_RASH_NET_KEY }}
+          KNOWN_HOSTS: ${{ vars.VAAYU_KNOWN_HOSTS }}
         run: |
           install -m 700 -d ~/.ssh
           printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/road-rash-net
           chmod 600 ~/.ssh/road-rash-net
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
-            -i ~/.ssh/road-rash-net root@5.161.142.20 < rr-netd-deploy.tar.gz
+            -i ~/.ssh/road-rash-net rr-net-deploy@vaayu.exe.xyz < rr-netd-deploy.tar.gz
       - name: Verify HTTPS health and exact revision
         run: |
           curl --fail --retry 12 --retry-delay 5 --retry-all-errors \
@@ -73,12 +73,12 @@ jobs:
       - name: Verify two production clients
         run: |
           python3 deploy/road-rash-net/fetch-smoke-data.py "$RUNNER_TEMP/rr-net-disc"
-          docker run --rm -v "$RUNNER_TEMP/rr-net-disc:/game-data:ro" rr-net-smoke \
-            --disc /game-data --url wss://road-rash.archit.xyz/net --clients 2 --ticks 480 --timeout 90 --require-rtc
+          # vaayu has no public UDP: check plain WebSocket, then a client that
+          # asks for WebRTC and must fall back.
           docker run --rm -v "$RUNNER_TEMP/rr-net-disc:/game-data:ro" rr-net-smoke \
             --disc /game-data --url wss://road-rash.archit.xyz/net --clients 2 --ticks 480 --timeout 90 --no-udp
           docker run --rm -v "$RUNNER_TEMP/rr-net-disc:/game-data:ro" rr-net-smoke \
-            --disc /game-data --url wss://road-rash.archit.xyz/net --clients 2 --ticks 480 --timeout 90 --require-rtc --rtc-close-tick 390
+            --disc /game-data --url wss://road-rash.archit.xyz/net --clients 2 --ticks 480 --timeout 90 --rtc
       - name: Remove temporary credentials and data
         if: always()
         run: |

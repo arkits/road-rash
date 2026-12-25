@@ -1,38 +1,21 @@
 #!/usr/bin/python3 -I
-"""Forced SSH command: deploy only road-rash-net, retaining rolling health checks.
+"""Deploy only road-rash-net from a code archive on stdin, keeping health checks.
 
-Each generation gets one distinct, identical inside/outside UDP port from the
-approved range. No fixed range publication, skipped checks or STUN mapping is
-needed. The server multiplexes peers on that port and advertises its public IP.
+Runs as root on vaayu through the rr-net-deploy login shell (see README.md).
+vaayu has no public UDP, so the server runs with RR_NETD_RTC=0 and every client
+uses WebSocket. Nothing here publishes a port.
 """
 import fcntl
-import json
 import gzip
 import io
+import json
 from pathlib import Path
-import socket
 import subprocess
 import sys
 import tarfile
 import tempfile
 
 APP = 'road-rash-net'
-PUBLIC_IP = '5.161.142.20'
-PORT_BEGIN, PORT_END = 40000, 40099
-KEYS = ('RR_NETD_RTC', 'RR_NETD_PUBLIC_IP', 'RR_NETD_UDP_BEGIN',
-        'RR_NETD_UDP_END', 'RR_NETD_UDP_PUBLISHED')
-
-
-def command(*args, optional=False):
-    result = subprocess.run(['/usr/bin/dokku', *args], text=True,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if result.returncode and not optional:
-        raise RuntimeError('dokku command failed: ' + ' '.join(args) + '\n' + result.stderr)
-    return result.stdout.strip() if not result.returncode else ''
-
-
-def mapping(port):
-    return f'--publish={PUBLIC_IP}:{port}:{port}/udp'
 
 
 def validate_archive(path):
@@ -56,28 +39,6 @@ def validate_archive(path):
         checks = json.load(archive.extractfile(files['app.json']))['healthchecks']['web']
         if not any(c.get('type') == 'startup' and c.get('port') == 8081 and c.get('path') == '/net/health' for c in checks):
             raise ValueError('startup healthcheck required')
-
-
-def reserve_port(previous):
-    for port in range(PORT_BEGIN, PORT_END + 1):
-        if str(port) == previous:
-            continue
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            sock.bind((PUBLIC_IP, port))
-            return port, sock
-        except OSError:
-            sock.close()
-    raise RuntimeError('approved UDP range has no free port')
-
-
-def configure(run, values):
-    present = [f'{k}={v}' for k, v in values.items() if v]
-    absent = [k for k, v in values.items() if not v]
-    if present:
-        run('config:set', '--no-restart', APP, *present)
-    if absent:
-        run('config:unset', '--no-restart', APP, *absent)
 
 
 def container_id():
@@ -104,53 +65,19 @@ def publish_archive(path, current=container_id, invoke=stream_command):
     with open(path, 'rb') as archive:
         result=invoke(['/usr/bin/dokku', 'git:from-archive', APP, '--'], stdin=archive,
                       cwd='/')
-    unchanged=current()==before
     # Dokku 0.38.25 returns 1 for its explicit identical-tree skip. Accept only
-    # that exact outcome, with the old generation still running; real errors
-    # must propagate and restore the previous configuration.
-    skipped=(result.returncode==1 and unchanged
+    # that exact outcome, with the healthy container still running; real errors
+    # must propagate.
+    skipped=(result.returncode==1 and before and current()==before
              and 'No changes detected, skipping git commit' in result.stdout
              and "Call 'ps:rebuild' on app to rebuild the app from existing source" in result.stdout)
-    if result.returncode and not skipped:
+    if not skipped:
         result.check_returncode()
-    # Even a successful no-op needs a new container for the selected UDP port.
-    if unchanged:
-        invoke(['/usr/bin/dokku', 'ps:rebuild', APP], cwd='/', check=True)
 
 
-def deploy(path, run=command, reserve=reserve_port, publish=None):
+def deploy(path, publish=publish_archive):
     validate_archive(path)
-    old = {key: run('config:get', APP, key, optional=True) for key in KEYS}
-    previous = old['RR_NETD_UDP_PUBLISHED']
-    if previous and (not previous.isdecimal() or not PORT_BEGIN <= int(previous) <= PORT_END):
-        raise ValueError('invalid managed UDP port')
-    port, reservation = reserve(previous)
-    added, removed = False, False
-    try:
-        if previous:
-            run('docker-options:remove', APP, 'deploy', mapping(previous))
-            removed = True
-        run('docker-options:add', APP, 'deploy', mapping(port))
-        added = True
-        configure(run, dict(RR_NETD_RTC='1', RR_NETD_PUBLIC_IP=PUBLIC_IP,
-                            RR_NETD_UDP_BEGIN=str(port), RR_NETD_UDP_END=str(port),
-                            RR_NETD_UDP_PUBLISHED=str(port)))
-        reservation.close()  # release immediately before Docker binds it
-        if publish:
-            publish(path)
-        else:
-            publish_archive(path)
-    except BaseException:
-        # These options configure future containers only. The old healthy
-        # generation retains its original UDP binding and running config.
-        if added:
-            run('docker-options:remove', APP, 'deploy', mapping(port))
-        if removed:
-            run('docker-options:add', APP, 'deploy', mapping(previous))
-        configure(run, old)
-        raise
-    finally:
-        reservation.close()
+    publish(path)
 
 
 def main():

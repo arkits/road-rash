@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise failed-deployment restoration and archive rejection without root/Dokku."""
+"""Exercise archive rejection and Dokku outcome handling without root/Dokku."""
 import importlib.util
 import io
 import os
@@ -18,42 +18,6 @@ if os.name == 'nt':  # plan 33b: deploy.py runs on the Linux VPS host only (fcnt
 spec = importlib.util.spec_from_file_location('deploy_net', ROOT/'deploy/road-rash-net/deploy.py')
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
-
-
-class FakeDokku:
-    def __init__(self, old=True):
-        self.config = {k: '' for k in module.KEYS}
-        if old:
-            self.config.update(RR_NETD_RTC='1', RR_NETD_PUBLIC_IP=module.PUBLIC_IP,
-                               RR_NETD_UDP_BEGIN='40000', RR_NETD_UDP_END='40000', RR_NETD_UDP_PUBLISHED='40000')
-        self.options = {module.mapping('40000')} if old else set()
-        self.calls = []
-
-    def __call__(self, *args, optional=False):
-        self.calls.append(args)
-        if args[0] == 'config:get':
-            assert args[1] == module.APP
-            return self.config[args[2]]
-        if args[0].startswith('docker-options:'):
-            assert args[1:3] == (module.APP, 'deploy')
-            if args[0].endswith('add'):
-                self.options.add(args[3])
-            else:
-                self.options.remove(args[3])
-        else:
-            assert args[1:3] == ('--no-restart', module.APP)
-            for entry in args[3:]:
-                if args[0] == 'config:set':
-                    k, v = entry.split('=', 1)
-                    self.config[k] = v
-                else:
-                    self.config[entry] = ''
-        return ''
-
-
-class Reservation:
-    def close(self):
-        pass
 
 
 class Tests(unittest.TestCase):
@@ -76,74 +40,47 @@ class Tests(unittest.TestCase):
             if extra:
                 archive.addfile(extra)
 
-    def test_rolling_port_and_checks(self):
-        fake = FakeDokku()
-        def publish(path):
-            self.assertEqual(fake.config['RR_NETD_UDP_BEGIN'], '40001')
-            self.assertEqual(fake.options, {module.mapping(40001)})
-        module.deploy(self.path, fake, lambda previous: (40001, Reservation()), publish)
-        self.assertEqual(fake.config['RR_NETD_UDP_PUBLISHED'], '40001')
-        self.assertFalse(any('checks:' in c[0] or c[0] == 'ps:stop' for c in fake.calls))
+    SKIP = ("No changes detected, skipping git commit\n"
+            "Call 'ps:rebuild' on app to rebuild the app from existing source")
 
-    def test_failed_health_restores_previous_config(self):
-        fake = FakeDokku(); before = fake.config.copy()
-        def fail(path):
-            raise RuntimeError('new generation failed startup health')
-        with self.assertRaisesRegex(RuntimeError, 'startup health'):
-            module.deploy(self.path, fake, lambda previous: (40001, Reservation()), fail)
-        self.assertEqual(fake.config, before)
-        self.assertEqual(fake.options, {module.mapping(40000)})
-
-    def test_first_failure_restores_unset_configuration(self):
-        fake = FakeDokku(False); before = fake.config.copy()
-        with self.assertRaises(RuntimeError):
-            module.deploy(self.path, fake, lambda previous: (40000, Reservation()),
-                          lambda path: (_ for _ in ()).throw(RuntimeError('failure')))
-        self.assertEqual(fake.config, before); self.assertEqual(fake.options, set())
-
-    def test_identical_archive_still_applies_new_port(self):
-        calls=[]
-        module.publish_archive(self.path, current=lambda:'old', invoke=lambda args,**kwargs:(calls.append(args) or subprocess.CompletedProcess(args,0,stdout='')))
-        self.assertEqual([c[1] for c in calls],['git:from-archive','ps:rebuild'])
-        self.assertTrue(all(module.APP in c for c in calls))
-
-    def test_changed_generation_does_not_rebuild_twice(self):
-        ids=iter(('old','new'));calls=[]
-        module.publish_archive(self.path, current=lambda:next(ids), invoke=lambda args,**kwargs:(calls.append(args) or subprocess.CompletedProcess(args,0,stdout='')))
-        self.assertEqual([c[1] for c in calls],['git:from-archive'])
-
-    def test_dokku_identical_archive_exit_one_rebuilds(self):
-        calls=[]
-        def invoke(args,**kwargs):
+    def publish(self, code, output, ids=('old', 'old')):
+        ids = iter(ids); calls = []
+        def invoke(args, **kwargs):
             calls.append(args)
-            return subprocess.CompletedProcess(args,1,stdout=
-                "No changes detected, skipping git commit\nCall 'ps:rebuild' on app to rebuild the app from existing source")
-        module.publish_archive(self.path,current=lambda:'old',invoke=invoke)
-        self.assertEqual([c[1] for c in calls],['git:from-archive','ps:rebuild'])
+            return subprocess.CompletedProcess(args, code, stdout=output)
+        module.publish_archive(self.path, current=lambda: next(ids), invoke=invoke)
+        return calls
 
-    def test_other_failure_does_not_rebuild_old_source(self):
-        calls=[]
-        def invoke(args,**kwargs):
-            calls.append(args)
-            return subprocess.CompletedProcess(args,1,stdout='build failed')
+    def test_deploys_only_this_app(self):
+        calls = self.publish(0, '', ('old', 'new'))
+        self.assertEqual(calls, [['/usr/bin/dokku', 'git:from-archive', module.APP, '--']])
+
+    def test_identical_archive_is_success(self):
+        self.assertEqual(len(self.publish(1, self.SKIP)), 1)
+
+    def test_identical_archive_without_running_container_fails(self):
         with self.assertRaises(subprocess.CalledProcessError):
-            module.publish_archive(self.path,current=lambda:'old',invoke=invoke)
-        self.assertEqual(len(calls),1)
+            self.publish(1, self.SKIP, ('', ''))
+
+    def test_other_failure_propagates(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.publish(1, 'build failed')
 
     def test_skip_marker_with_changed_container_is_not_ignored(self):
-        ids=iter(('old','new'))
-        def invoke(args,**kwargs):
-            return subprocess.CompletedProcess(args,1,stdout=
-                "No changes detected, skipping git commit\nCall 'ps:rebuild' on app to rebuild the app from existing source")
         with self.assertRaises(subprocess.CalledProcessError):
-            module.publish_archive(self.path,current=lambda:next(ids),invoke=invoke)
+            self.publish(1, self.SKIP, ('old', 'new'))
+
+    def test_valid_archive_is_published(self):
+        published = []
+        module.deploy(self.path, published.append)
+        self.assertEqual(published, [self.path])
 
     def test_links_rejected_before_mutation(self):
         extra = tarfile.TarInfo('./escape'); extra.type = tarfile.SYMTYPE; extra.linkname = '/etc/passwd'
-        self.write(extra); fake = FakeDokku()
+        self.write(extra); published = []
         with self.assertRaises(ValueError):
-            module.deploy(self.path, fake)
-        self.assertEqual(fake.calls, [])
+            module.deploy(self.path, published.append)
+        self.assertEqual(published, [])
 
     def test_missing_health_rejected(self):
         self.files['app.json'] = b'{"healthchecks":{"web":[]}}'; self.write()

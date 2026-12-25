@@ -1,26 +1,19 @@
-# Browser hosting on agnee
+# Browser hosting on vaayu
 
-Production: https://road-rash.archit.xyz — Dokku app `road-rash` on
-`agnee` (5.161.142.20), with Cloudflare proxied DNS. The owner explicitly
-requested hosting the original game files on this VPS on October 25, 2026;
-that request supersedes the earlier local-only web deployment policy for
-this deployment. Commercial files remain outside Git, CI artifacts and images.
+Production: https://road-rash.archit.xyz — Dokku app `road-rash` on `vaayu`
+(exe.dev VM, `ssh vaayu.exe.xyz`, tailnet `ssh exedev@vaayu`), moved from
+`agnee` on December 25, 2026. The owner explicitly requested hosting the
+original game files on their server on October 25, 2026; that request
+supersedes the earlier local-only web deployment policy for this deployment.
+Commercial files remain outside Git, CI artifacts and images.
 
-Cloudflare configuration rule `Road Rash strict origin HTTPS` matches only
-this hostname and uses strict certificate verification. Host Nginx terminates
-TLS using a Let's Encrypt certificate, then proxies to Dokku's generated HTTP
-virtual host on loopback. `deploy/road-rash-tls.conf` is installed at
-`/etc/nginx/conf.d/road-rash-tls.conf`. It binds only the public IPv4 address
-to preserve the existing Tailscale HTTPS listener. Other apps' proxy/SSL
-settings and the server firewall remain unchanged.
-
-Certbot's system timer renews the certificate using webroot
-`/var/lib/dokku/data/road-rash-acme`; Dokku's app-specific
-`nginx.conf.d/acme.conf` serves the challenge directory. The deploy hook
-`/etc/letsencrypt/renewal-hooks/deploy/road-rash-nginx` validates/reloads
-Nginx after renewal. `nginx.conf.d/https-redirect.conf` redirects Cloudflare
-requests whose original scheme was HTTP; the local TLS proxy sets the
-forwarded scheme to HTTPS, avoiding redirect loops.
+DNS is a Cloudflare `CNAME` to `vaayu.exe.xyz` that must stay **DNS only**:
+exe.dev custom domains do not work behind Cloudflare's proxy. exe.dev issues the
+certificate, terminates TLS and forwards to port 80 on the VM (`ssh exe.dev share
+show vaayu`, `ssh exe.dev domain ls vaayu`). Dokku's Nginx routes by host name.
+`deploy/vaayu/nginx-locations.conf` holds the app's
+`/home/dokku/road-rash/nginx.conf.d/` includes: the HTTP redirect and the
+multiplayer routes. There is no Certbot or host TLS file on vaayu.
 
 ## Deployment
 
@@ -30,13 +23,21 @@ or by manual workflow dispatch. It validates the seven-file code bundle,
 packages an Nginx Dockerfile, config, app.json and distribution, and streams
 the archive over SSH into `dokku git:from-archive road-rash --`.
 
-The dedicated `DOKKU_ROAD_RASH_KEY` GitHub secret is a deploy-only key. Its
-server authorized_keys entry forces this one Dokku command and restricts
-forwarding/PTY access. It cannot open an interactive root shell. As with any
-Docker deployment credential, protect it as a production deployment credential.
-`DOKKU_ROAD_RASH_KNOWN_HOSTS` contains the host's Ed25519 public key, obtained
-through the existing authenticated connection. The workflow checks this key;
-it does not trust an unauthenticated scan on each run.
+`VAAYU_ROAD_RASH_KEY` is a deploy-only key. exe.dev's SSH proxy does not use the
+VM's `authorized_keys`, so the restriction works differently from agnee:
+
+- `ssh exe.dev ssh-key add --vm=vaayu --ssh-user=rr-web-deploy KEY` limits the key
+  to one Unix user on this VM. exe.dev refuses it for its own CLI and for web
+  tokens.
+- That user's login shell is `rr-web-deploy-shell`. It ignores the requested
+  command and runs one root helper, the only command its sudoers entry allows.
+- `rr-deploy-firewall.service` rejects all network connections made by the deploy
+  users, so SSH port forwarding cannot reach local services. This matters:
+  Shelley on 127.0.0.1:9999 has root on the VM.
+
+Sources are in `deploy/vaayu/`. Protect the key as a production credential.
+`VAAYU_KNOWN_HOSTS` pins the Ed25519 host key; the workflow does not trust an
+unauthenticated scan.
 
 Dokku healthchecks require both the web endpoint and mounted asset manifest.
 The workflow verifies HTTPS health and the exact Git revision, then launches
@@ -49,7 +50,7 @@ browser test failures fail the workflow; they do not automatically roll back.
 ## Persistent assets
 
 The 341 reference paths total 489,500,591 logical bytes. Store them at
-`/home/arkits/road-rash-assets`, mounted read-only into the app at
+`/var/lib/dokku/data/storage/road-rash-assets`, mounted read-only into the app at
 `/srv/game-assets`. Content-addressed filenames are SHA-256 hashes; the
 manifest maps original paths to hashes and sizes. Identical content deduplicates.
 All files were verified locally and again after transfer. Do not commit them.
@@ -58,9 +59,9 @@ To reprovision from the original disc:
 
 ```sh
 python3 tools/export_web_assets.py ../cdrom/ROADRASH .tools/hosted-game-assets
-rsync -az --exclude manifest.json .tools/hosted-game-assets/ arkits@agnee:/home/arkits/road-rash-assets/
-scp .tools/hosted-game-assets/manifest.json arkits@agnee:/home/arkits/road-rash-assets/manifest.json.next
-ssh arkits@agnee 'mv /home/arkits/road-rash-assets/manifest.json.next /home/arkits/road-rash-assets/manifest.json'
+rsync -az --exclude manifest.json .tools/hosted-game-assets/ --rsync-path='sudo rsync' vaayu.exe.xyz:/var/lib/dokku/data/storage/road-rash-assets/
+ssh vaayu.exe.xyz 'sudo tee /var/lib/dokku/data/storage/road-rash-assets/manifest.json.next >/dev/null' < .tools/hosted-game-assets/manifest.json
+ssh vaayu.exe.xyz 'cd /var/lib/dokku/data/storage/road-rash-assets && sudo mv manifest.json.next manifest.json'
 ```
 
 Transfer immutable objects first, then atomically publish the manifest. Keep
@@ -88,9 +89,9 @@ for the manifest; offline launch is not implemented.
 ## Operations
 
 ```sh
-ssh arkits@agnee 'dokku ps:report road-rash'
-ssh arkits@agnee 'dokku logs road-rash --num 100'
-ssh arkits@agnee 'dokku storage:report road-rash'
+ssh vaayu.exe.xyz 'sudo dokku ps:report road-rash'
+ssh vaayu.exe.xyz 'sudo dokku logs road-rash --num 100'
+ssh vaayu.exe.xyz 'sudo dokku storage:report road-rash'
 curl --fail https://road-rash.archit.xyz/healthz
 curl --fail https://road-rash.archit.xyz/revision.txt
 ```
@@ -99,76 +100,19 @@ Native gameplay fidelity gaps remain tracked in CURRENT_STATUS.md; deployment
 checks do not establish original-game parity or mobile/Safari acceptance.
 
 
-## Multiplayer service (October 27, 2026)
+## Multiplayer service
 
 Production WebSocket: `wss://road-rash.archit.xyz/net`; health:
 `https://road-rash.archit.xyz/net/health`. Dokku app `road-rash-net` runs the
 Linux amd64 code-only image with persistent `/data` mounted from
 `/var/lib/dokku/data/storage/road-rash-net` (uid/gid 999). The daemon keeps race
-logs for seven days. No game files are installed in this app/image.
+logs for seven days. No game files are installed in this app/image. Its Nginx
+listeners are loopback-only ports 18080 (WebSocket) and 18081 (health).
 
-The app explicitly selects Nginx (Dokku 0.38.25's global default remains Caddy).
-Its private listeners are `127.0.0.1` / `::1` ports 18080 (container WS 8080) and
-18081 (container health 8081). The existing TLS server includes
-`/etc/nginx/snippets/road-rash-net.conf` for `/net` and `/net/health` only.
-Other app/proxy settings and firewall rules are unchanged. The TLS file backup
-is `/etc/nginx/conf.d/road-rash-tls.conf.pre-net-20261027-80613`.
+vaayu has no public UDP, so the server runs with `RR_NETD_RTC=0` and all races
+use WebSocket, which was already the client default. `--rtc` and `?rtc=1` still
+work and stay on WebSocket. The agnee UDP measurements and acceptance remain in
+VERIFICATION.md and `docs/agent-handoffs/net-rtc-20261027.md`.
 
-`DOKKU_ROAD_RASH_NET_KEY` is restricted to
-`/usr/bin/dokku git:from-archive road-rash-net --`; the local temporary private
-key was deleted after installation/verification. `RR_NET_DEPLOY_ENABLED=true`
-enables deployment and a two-client Linux CI production smoke after exact
-revision health checks. Code archives are retained for seven days. The script
-fetches verified data into ephemeral CI storage and never uploads/includes it
-in an artifact/image. See [runbook](../deploy/road-rash-net/README.md) for
-provisioning, artifact rollback and the local verification evidence.
-
-Native bots passed matching hashes/agreed official results at a scripted
-420-tick cutoff over public Cloudflare HTTPS/WebSocket. This is transport and
-determinism evidence, not full-course or interactive cross-play acceptance.
-Existing web health/revision/341-file manifest were checked, and the renewal
-deploy hook successfully validated/reloaded Nginx (no certificate renewal was
-attempted). UDP publishing/firewall/candidate/DataChannel acceptance stays open
-until Task 9 implements that transport; no unused UDP range was opened.
-
-
-## WebRTC generation ports (plan 34 Task 9)
-
-The dedicated key now forces `/usr/local/sbin/road-rash-net-deploy`, installed
-from `deploy/road-rash-net/deploy.py`. It still targets only `road-rash-net`.
-The helper chooses one free UDP port per generation in 40000–40099, configures
-the server's matching local bounds/public IPv4 and publishes that port one-to-one.
-Old/new generations coexist on different ports while ordinary startup health
-checks stay enabled. Failure restores the previous options/config; identical
-archive replay forces a rebuild if necessary. Existing TCP loopback/TLS routes
-are unchanged. UFW adds an IPv4 UDP input rule to 5.161.142.20:40000–40099. The existing
-Docker forwarding policy also needs a `DOCKER-USER` exception on eth0 matching
-UDP original destination 5.161.142.20:40000–40099 before its public-interface
-drop. It is persisted in `/etc/ufw/after.rules`, syntax-checked with
-`iptables-restore --test`, and inserted into the live chain without a global
-reload. Other published ports keep their existing policy. See deploy README
-for the exact rule/removal; backup `after.rules.pre-rr-net-20261027-86791`.
-The authorized_keys backup before wrapper selection is
-`/root/.ssh/authorized_keys.pre-rtc-20261027-86791`. No private key was recreated.
-
-Clients remain WS by default after mixed loss measurements; use native `--rtc`,
-browser `?rtc=1`, or bot `--require-rtc` to opt in. `--no-udp` (browser
-`?rtc=1&udp=off`) forces TCP. See VERIFICATION.md for loss metrics and the RTC
-handoff for live acceptance.
-
-
-Public RTC/fallback acceptance passed in production CI 40575802077: every
-client exchanges DataChannel traffic, UDP-disabled clients agree over WS,
-and mid-race close resumes WS with agreed results. Identical archive replay
-rotated UDP 40001->40000 through startup checks; 62 public health samples had
-zero failures. The helper handles Dokku's explicit exit 1 no-change outcome,
-then rebuilds; other failures restore prior config. See VERIFICATION.md and
-the RTC handoff for receipts, source revisions and the final deployment.
-
-
-Final source `3eb22dcaeb18c9c44e4a4dbb41b066283cfc2ff8` also passed
-[CI 40576936619](https://github.com/arkits/road-rash/actions/runs/40576936619)
-with the Welcome/choice ordering fixes: all three strict cases agreed on
-results, with positive traffic on every required-RTC peer and zero live late
-inputs/stalls. Health reports three finished races, zero desyncs, malformed
-messages or rate limits; UDP 40001; startup checks neither disabled nor skipped.
+See the [runbook](../deploy/road-rash-net/README.md) for the deploy key,
+provisioning and rollback.

@@ -1,0 +1,10 @@
+#!/bin/sh
+# CI deploy users may not open network connections, so an SSH forward cannot
+# reach local services such as Shelley (127.0.0.1:9999, root-equivalent).
+set -e
+for u in rr-web-deploy rr-net-deploy; do
+  id=$(id -u "$u")
+  for t in iptables ip6tables; do
+    $t -C OUTPUT -m owner --uid-owner "$id" -j REJECT 2>/dev/null || $t -I OUTPUT -m owner --uid-owner "$id" -j REJECT
+  done
+done

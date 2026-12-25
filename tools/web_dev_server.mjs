@@ -2,7 +2,7 @@
 // Local test server for the browser bundle with online play. Serves a
 // tools/build_web.sh dist, optional hosted game assets, and forwards /net
 // (WebSocket) and /net/health to a local rr-netd, mirroring the production
-// Nginx routes (deploy/road-rash-net/tls-locations.conf). Loopback only.
+// Nginx routes (deploy/vaayu/nginx-locations.conf). Loopback only.
 //
 //   node tools/web_dev_server.mjs DIST [--assets DIR] [--port 8765]
 //        [--netd-ws 18080] [--netd-http 18081]
